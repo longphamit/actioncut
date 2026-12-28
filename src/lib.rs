@@ -12,5 +12,6 @@ pub mod measure;
 pub mod media;
 pub mod model;
 pub mod render;
+pub mod renders;
 pub mod setup;
 pub mod text;

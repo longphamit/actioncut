@@ -1,7 +1,8 @@
 ; Windows installer, for the current user only (no administrator rights).
-; makensis -DBIN=<folder with actioncut.exe, actioncut-app.exe, ffmpeg.exe, ffprobe.exe, NOTICE, README.md, FFMPEG.txt> -DOUT=<setup.exe> installer.nsi
+; makensis -DBIN=<folder with actioncut.exe, actioncut-mcp.exe, actioncut-app.exe, ffmpeg.exe, ffprobe.exe, NOTICE, README.md, FFMPEG.txt> -DOUT=<setup.exe> installer.nsi
 Unicode true
 !include "MUI2.nsh"
+!include "replace.nsh"
 
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ActionCut"
 Name "ActionCut"
@@ -9,14 +10,14 @@ OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\Programs\ActionCut"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-VIProductVersion "0.3.0.0"
+VIProductVersion "0.3.1.0"
 VIAddVersionKey "ProductName" "ActionCut"
 VIAddVersionKey "FileDescription" "ActionCut Setup"
-VIAddVersionKey "FileVersion" "0.3.0"
+VIAddVersionKey "FileVersion" "0.3.1"
 VIAddVersionKey "LegalCopyright" "ActionCut"
 
-!define MUI_WELCOMEPAGE_TEXT "ActionCut là phần mềm edit video: bạn kéo thả trong cửa sổ, hoặc để Claude edit cùng qua MCP. FFmpeg đã có sẵn trong bộ cài.$\r$\n$\r$\nHãy thoát hẳn Claude và đóng ActionCut trước khi tiếp tục."
-!define MUI_FINISHPAGE_TEXT "Muốn Claude edit cùng, hãy mở lại Claude rồi hỏi: Kiểm tra ActionCut đã sẵn sàng chưa.$\r$\n$\r$\nActionCut đọc video trong thư mục Videos và lưu project vào Videos\ActionCut."
+!define MUI_WELCOMEPAGE_TEXT "ActionCut là phần mềm edit video: bạn kéo thả trong cửa sổ, hoặc để Claude edit cùng qua MCP. FFmpeg đã có sẵn trong bộ cài.$\r$\n$\r$\nKhông cần thoát Claude hay đóng ActionCut trước khi cài."
+!define MUI_FINISHPAGE_TEXT "Bây giờ không cần đóng gì. Claude dùng kết nối mới từ lần mở sau; cửa sổ ActionCut đang mở cũng vậy.$\r$\n$\r$\nMuốn thử, hãy hỏi Claude: Kiểm tra ActionCut đã sẵn sàng chưa.$\r$\n$\r$\nActionCut đọc video trong thư mục Videos và lưu project vào Videos\ActionCut."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\actioncut-app.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Mở ActionCut"
 !insertmacro MUI_PAGE_WELCOME
@@ -31,10 +32,11 @@ VIAddVersionKey "LegalCopyright" "ActionCut"
 Section "ActionCut và FFmpeg" Main
   SectionIn RO
   SetOutPath "$INSTDIR"
-  File "${BIN}\actioncut.exe"
-  File "${BIN}\actioncut-app.exe"
-  File "${BIN}\ffmpeg.exe"
-  File "${BIN}\ffprobe.exe"
+  !insertmacro Put "actioncut.exe"
+  !insertmacro Put "actioncut-mcp.exe"
+  !insertmacro Put "actioncut-app.exe"
+  !insertmacro Put "ffmpeg.exe"
+  !insertmacro Put "ffprobe.exe"
   File "${BIN}\NOTICE"
   File "${BIN}\README.md"
   File "${BIN}\FFMPEG.txt"
@@ -45,7 +47,7 @@ Section "ActionCut và FFmpeg" Main
   CreateShortcut "$SMPROGRAMS\ActionCut\Kết nối với Claude.lnk" "$INSTDIR\actioncut.exe" "connect --pause"
   CreateShortcut "$SMPROGRAMS\ActionCut\Gỡ cài đặt ActionCut.lnk" "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "ActionCut"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.0"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.1"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1
@@ -68,15 +70,18 @@ SectionEnd
 Section "Uninstall"
   nsExec::ExecToLog '"$INSTDIR\actioncut.exe" disconnect'
   Pop $0
-  Delete "$INSTDIR\actioncut.exe"
-  Delete "$INSTDIR\actioncut-app.exe"
-  Delete "$INSTDIR\ffmpeg.exe"
-  Delete "$INSTDIR\ffprobe.exe"
+  !insertmacro TakeOut "actioncut.exe"
+  !insertmacro TakeOut "actioncut-mcp.exe"
+  !insertmacro TakeOut "actioncut-app.exe"
+  !insertmacro TakeOut "ffmpeg.exe"
+  !insertmacro TakeOut "ffprobe.exe"
   Delete "$INSTDIR\NOTICE"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\FFMPEG.txt"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
+  Delete "$LOCALAPPDATA\ActionCut\mcp-*.json"
+  RMDir "$LOCALAPPDATA\ActionCut"
   Delete "$DESKTOP\ActionCut.lnk"
   Delete "$SMPROGRAMS\ActionCut\ActionCut.lnk"
   Delete "$SMPROGRAMS\ActionCut\Kiểm tra ActionCut.lnk"

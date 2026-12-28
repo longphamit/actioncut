@@ -6,7 +6,7 @@
 
 Phần mềm edit video hậu kỳ cho footage DJI Osmo Action 5 Pro, chạy ngay trên máy Windows và MacBook. Hai cách điều khiển ngang hàng nhau:
 
-1. **Agent** (Claude, Codex, Gemini...) edit qua MCP: `actioncut mcp`.
+1. **Agent** (Claude, Codex, Gemini...) edit qua MCP: ứng dụng của agent mở `actioncut-mcp`, file này bật `actioncut mcp --engine` khi cần.
 2. **Người** kéo thả trong cửa sổ: `actioncut-app`.
 
 Cả hai sửa cùng một project. Tính năng mới nên dùng được từ cả hai phía.
@@ -37,7 +37,7 @@ cargo run --bin actioncut -- selftest                     # làm và xuất mộ
 - Chỉ build phần dòng lệnh và MCP: thêm `--no-default-features`.
 - Test tự tạo video mẫu bằng FFmpeg, không cần footage thật.
 
-**Bộ cài Windows:** cài NSIS, gom `actioncut.exe`, `actioncut-app.exe` (bản `--release`), `ffmpeg.exe`, `ffprobe.exe`, `NOTICE`, `README.md`, `FFMPEG.txt` vào một thư mục, rồi chạy:
+**Bộ cài Windows:** cài NSIS, gom `actioncut.exe`, `actioncut-mcp.exe`, `actioncut-app.exe` (bản `--release`), `ffmpeg.exe`, `ffprobe.exe`, `NOTICE`, `README.md`, `FFMPEG.txt` vào một thư mục, rồi chạy:
 `makensis -DBIN=<thư mục đó> -DOUT=<ActionCut-Setup.exe> packaging/installer.nsi`.
 `FFMPEG.txt` ghi phiên bản, giấy phép GPL và nơi lấy mã nguồn FFmpeg; phải đi kèm khi phát hành. Khi tăng phiên bản, sửa ở `Cargo.toml`, `packaging/installer.nsi` và `packaging/manifest.json`.
 Chỉ để một bộ cài hiện hành ở `D:\actioncut\ActionCut-Setup.exe`; những lần build sau cập nhật file này, không tạo thêm bộ cài với tên khác trong thư mục project. Giữ bản cũ có thể khôi phục khi cần.
@@ -45,9 +45,9 @@ Chỉ để một bộ cài hiện hành ở `D:\actioncut\ActionCut-Setup.exe`;
 ## Kiến trúc
 
 ```
-agent --MCP--> mcp.rs ----+
-                          +--> model.rs (project.json) --> render.rs + audio.rs --> FFmpeg --> MP4
-người --> app/, edit.rs --+
+agent --MCP--> actioncut-mcp --(chỉ khi có việc)--> mcp.rs --+
+                                                             +--> model.rs (project.json) --> render.rs + audio.rs --> FFmpeg --> MP4
+người --> app/, edit.rs -------------------------------------+
 ```
 
 | File | Việc |
@@ -62,6 +62,8 @@ người --> app/, edit.rs --+
 | `src/look.rs` | Ảnh tổng hợp và phân tích clip cho agent xem, ảnh thu nhỏ |
 | `src/media.rs`, `src/ff.rs` | Đọc thông tin file, tìm proxy `.LRF`; tìm và chạy FFmpeg |
 | `src/mcp.rs` | 28 công cụ MCP |
+| `src/bin/actioncut-mcp.rs` | File nhỏ mà ứng dụng của agent giữ mở: trả lời lời chào và danh sách công cụ từ cache, bật engine khi có lệnh |
+| `src/renders.rs` | Ghi lại từng lần xuất video (`.renders/` cạnh các project) để tiến trình khác hỏi hoặc dừng được |
 | `src/activity.rs` | Nhật ký việc agent làm (`activity.jsonl` cạnh các project) để cửa sổ hiện ra |
 | `src/setup.rs`, `src/main.rs` | Tự kiểm tra, đăng ký với ứng dụng Claude, dòng lệnh |
 | `src/edit.rs` | Thao tác tay trên timeline, tách khỏi phần vẽ để test được |
@@ -69,6 +71,8 @@ người --> app/, edit.rs --+
 | `src/app/picture.rs` | Cân trắng, độ nét, đường cong, so trước và sau trên hình |
 | `src/app/activity.rs` | Tab "Hoạt động của agent" |
 | `src/bin/actioncut-app.rs` | Mở cửa sổ, đổi hệ đồ hoạ khi driver lỗi |
+| `packaging/replace.nsh` | Thay file đang chạy khi cài và gỡ |
+| `tests/relay.rs` | Test `actioncut-mcp` với engine thật |
 | `tests/pipeline.rs` | Test từ đầu đến cuối với file thật do FFmpeg tạo |
 
 ## Những điều phải giữ
@@ -82,7 +86,10 @@ người --> app/, edit.rs --+
 - Các bước hình chạy theo thứ tự: giảm nhiễu, LUT, sáng/cân trắng/tương phản, vùng sáng/tối, đậm màu, đường cong, làm nét.
 - Trường mới của clip mà làm đổi hình thì phải thêm vào `Clip::uncorrect` và vào chỗ so sánh trong `Renderer::update`.
 - MCP chỉ đọc file trong các thư mục được phép. Đường dẫn mới từ agent phải đi qua phần kiểm tra có sẵn trong `mcp.rs`.
-- `actioncut mcp` dùng stdout cho giao thức. Không `println!` trong phần đó.
+- `actioncut mcp` và `actioncut-mcp` dùng stdout cho giao thức. Không `println!` trong phần đó.
+- Mở ứng dụng của agent không được kéo theo engine. `actioncut-mcp` chỉ dùng std và serde_json, không dùng thư viện `actioncut`, để luôn nhỏ.
+- Engine chỉ thoát với mã 0 khi chắc chắn chưa bắt đầu lệnh nào (`Busy` trong `mcp.rs`), vì `actioncut-mcp` sẽ gửi lại lệnh sau mã 0. Việc chậm phải chạy qua `blocking` để được tính là đang bận. Sau mã khác thì không bao giờ gửi lại, để không sửa hai lần.
+- Bộ cài phải chạy được khi Claude đang mở: file `.exe` mới thêm vào thì dùng `Put` và `TakeOut` trong `replace.nsh`.
 - Trong cửa sổ, việc chậm (đọc file, FFmpeg) chạy ở luồng khác. Kéo chuột chỉ sửa bản đang hiện, thả chuột mới lưu một bước.
 - Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.

@@ -6,7 +6,7 @@ Phần mềm edit video viết bằng Rust, để agent (Claude, Codex, Gemini..
 
 ## Cài đặt
 
-**Windows:** chạy `ActionCut-Setup.exe`. Bộ cài có sẵn FFmpeg và tự kết nối với Claude. Mặc định đọc thư mục Videos.
+**Windows:** chạy `ActionCut-Setup.exe`. Bộ cài có sẵn FFmpeg và tự kết nối với Claude. Mặc định đọc thư mục Videos. Cài bản mới từ 0.3.1 không cần thoát Claude; Claude dùng kết nối mới từ lần mở sau.
 
 **Mac, hoặc cài dạng extension:**
 
@@ -20,8 +20,10 @@ Phần mềm edit video viết bằng Rust, để agent (Claude, Codex, Gemini..
 Dùng với agent khác (Claude Code, Codex, Gemini CLI), khai báo MCP server dạng stdio:
 
 ```json
-{ "mcpServers": { "actioncut": { "command": "/duong/dan/actioncut", "args": ["mcp", "/duong/dan/thu-muc-video"] } } }
+{ "mcpServers": { "actioncut": { "command": "/duong/dan/actioncut-mcp", "args": ["/duong/dan/thu-muc-video"] } } }
 ```
+
+`actioncut-mcp` là file rất nhỏ mà ứng dụng của agent giữ mở để chờ lệnh. Phần xử lý video (`actioncut`, đặt cùng thư mục) chỉ chạy khi agent gọi công cụ, rồi tự tắt sau 30 giây không có việc. Video đang xuất vẫn chạy tới cùng, kể cả khi bạn đóng ứng dụng của agent.
 
 Tự build (cần [Rust](https://rustup.rs)): `cargo install --path . --locked`. Nếu macOS chặn file có sẵn, hãy dùng cách này.
 
@@ -55,6 +57,8 @@ FFmpeg chỉ giải mã và nén. Phần còn lại là Rust trong `src/`:
 - `audio.rs`: trộn tiếng, hạ nhạc khi có tiếng nói, chuẩn âm lượng -14 LUFS
 - `look.rs`: ảnh xem thử và phân tích footage
 - `mcp.rs`: các công cụ MCP
+- `bin/actioncut-mcp.rs`: file nhỏ chờ lệnh, bật phần xử lý video khi cần
+- `renders.rs`: ghi lại từng lần xuất video để hỏi kết quả về sau
 - `activity.rs`: nhật ký việc agent làm
 
 Chạy test: `cargo test`.

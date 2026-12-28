@@ -2,17 +2,17 @@
   "manifest_version": "0.3",
   "name": "actioncut",
   "display_name": "ActionCut",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Edit action camera video on this computer: look at footage, cut, grade, add titles and music, render.",
   "author": { "name": "ActionCut" },
   "server": {
     "type": "binary",
-    "entry_point": "server/actioncut",
+    "entry_point": "server/actioncut-mcp",
     "mcp_config": {
-      "command": "${__dirname}/server/actioncut",
-      "args": ["mcp", "--projects", "${user_config.projects}", "${user_config.media}"],
+      "command": "${__dirname}/server/actioncut-mcp",
+      "args": ["--projects", "${user_config.projects}", "${user_config.media}"],
       "env": {},
-      "platform_overrides": { "win32": { "command": "${__dirname}/server/actioncut.exe" } }
+      "platform_overrides": { "win32": { "command": "${__dirname}/server/actioncut-mcp.exe" } }
     }
   },
   "tools_generated": true,

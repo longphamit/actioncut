@@ -31,7 +31,7 @@ fn claude_folders() -> Vec<PathBuf> {
 }
 
 /// Adds or removes ActionCut in one settings file, leaving everything else as it was. Returns whether it changed.
-pub fn edit_config(file: &Path, server: Option<Value>) -> Result<bool> {
+pub fn edit_config(file: &Path, server: Option<impl FnOnce(Option<&Value>) -> Value>) -> Result<bool> {
     let text = match std::fs::read_to_string(file) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -44,7 +44,9 @@ pub fn edit_config(file: &Path, server: Option<Value>) -> Result<bool> {
     match server {
         Some(s) => {
             let list = root.entry("mcpServers").or_insert_with(|| json!({}));
-            list.as_object_mut().with_context(|| format!("mcpServers in {} is not a list of servers", file.display()))?.insert(NAME.into(), s);
+            let list = list.as_object_mut().with_context(|| format!("mcpServers in {} is not a list of servers", file.display()))?;
+            let new = s(list.get(NAME));
+            list.insert(NAME.into(), new);
         }
         None => {
             if let Some(list) = root.get_mut("mcpServers").and_then(Value::as_object_mut) {
@@ -64,8 +66,24 @@ pub fn edit_config(file: &Path, server: Option<Value>) -> Result<bool> {
     Ok(true)
 }
 
+/// The entry for the Claude app. Folders that the person had set in an earlier ActionCut entry are kept.
+fn entry(relay: &Path, before: Option<&Value>) -> Value {
+    let old = before.and_then(|b| b["command"].as_str()).and_then(|c| c.rsplit(['/', '\\']).next()).unwrap_or("").to_lowercase();
+    let mut new = json!({"command": relay, "args": []});
+    if let Some(b) = before.filter(|_| matches!(old.trim_end_matches(".exe"), "actioncut" | "actioncut-mcp")) {
+        new = b.clone();
+        new["command"] = json!(relay);
+        new["args"] = b["args"].as_array().into_iter().flatten().filter(|a| *a != "mcp").cloned().collect();
+    }
+    new
+}
+
 pub fn connect(on: bool) -> Result<()> {
     let exe = dunce::canonicalize(std::env::current_exe()?)?;
+    let relay = exe.with_file_name(format!("actioncut-mcp{}", std::env::consts::EXE_SUFFIX));
+    if on && !relay.is_file() {
+        bail!("Thiếu file {}. Hãy cài lại ActionCut.", relay.display());
+    }
     let folders = claude_folders();
     if folders.is_empty() {
         if on {
@@ -75,11 +93,11 @@ pub fn connect(on: bool) -> Result<()> {
     }
     for f in folders {
         let file = f.join("claude_desktop_config.json");
-        let changed = edit_config(&file, on.then(|| json!({"command": exe, "args": ["mcp"]})))?;
+        let changed = edit_config(&file, on.then_some(|b: Option<&Value>| entry(&relay, b)))?;
         println!("{}: {}", if changed { "Đã cập nhật" } else { "Không cần đổi" }, file.display());
     }
     if on {
-        println!("\nĐã kết nối. Hãy thoát hẳn Claude (cả biểu tượng ở khay hệ thống) rồi mở lại.");
+        println!("\nĐã kết nối. Claude dùng kết nối mới từ lần mở sau; chưa cần đóng gì lúc này.");
     }
     Ok(())
 }
@@ -126,17 +144,19 @@ mod tests {
     fn other_settings_survive_connecting_and_disconnecting() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("claude_desktop_config.json");
+        let some = |v: Value| Some(move |_: Option<&Value>| v);
+        let none = None::<fn(Option<&Value>) -> Value>;
         let first = "\u{feff}{\"zeta\": 1, \"mcpServers\": {\"other\": {\"command\": \"x\"}}, \"alpha\": {\"b\": [1, 2]}}";
         std::fs::write(&f, first).unwrap();
-        assert!(edit_config(&f, Some(json!({"command": "c"}))).unwrap());
-        assert!(!edit_config(&f, Some(json!({"command": "c"}))).unwrap());
+        assert!(edit_config(&f, some(json!({"command": "c"}))).unwrap());
+        assert!(!edit_config(&f, some(json!({"command": "c"}))).unwrap());
         let read = || serde_json::from_str::<Value>(&std::fs::read_to_string(&f).unwrap()).unwrap();
         assert_eq!(read()["mcpServers"], json!({"other": {"command": "x"}, "actioncut": {"command": "c"}}));
-        assert!(edit_config(&f, None).unwrap());
+        assert!(edit_config(&f, none).unwrap());
         assert_eq!(read(), serde_json::from_str::<Value>(first.trim_start_matches('\u{feff}')).unwrap());
 
         std::fs::write(&f, "{ broken").unwrap();
-        assert!(edit_config(&f, Some(json!({}))).is_err());
+        assert!(edit_config(&f, some(json!({}))).is_err());
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "{ broken");
     }
 
@@ -144,7 +164,18 @@ mod tests {
     fn a_missing_settings_file_is_created() {
         let dir = tempfile::tempdir().unwrap();
         let f = dir.path().join("claude_desktop_config.json");
-        assert!(!edit_config(&f, None).unwrap());
-        assert!(edit_config(&f, Some(json!({"command": "c"}))).unwrap() && f.is_file());
+        assert!(!edit_config(&f, None::<fn(Option<&Value>) -> Value>).unwrap());
+        assert!(edit_config(&f, Some(|_: Option<&Value>| json!({"command": "c"}))).unwrap() && f.is_file());
+    }
+
+    #[test]
+    fn an_old_entry_moves_to_the_relay_and_keeps_its_folders() {
+        let relay = Path::new("new/actioncut-mcp.exe");
+        assert_eq!(entry(relay, None), json!({"command": relay, "args": []}));
+        let old = json!({"command": "C:\\A\\ActionCut.exe", "args": ["mcp", "--projects", "D:\\p", "D:\\v"], "env": {"X": "1"}});
+        let new = json!({"command": relay, "args": ["--projects", "D:\\p", "D:\\v"], "env": {"X": "1"}});
+        assert_eq!(entry(relay, Some(&old)), new);
+        assert_eq!(entry(relay, Some(&new)), new);
+        assert_eq!(entry(relay, Some(&json!({"command": "other.exe", "args": ["x"]}))), json!({"command": relay, "args": []}));
     }
 }
