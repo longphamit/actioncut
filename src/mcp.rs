@@ -1,22 +1,29 @@
 //! The MCP server: every editing step as a tool an agent can call.
 
 use crate::ff;
-use crate::look;
+use crate::activity;
+use crate::look::{self, View};
+use crate::measure::{self, Stats};
 use crate::media::{self, AUDIO_EXT, VIDEO_EXT, has_ext};
 use crate::model::*;
 use crate::render::{self, Encoder, Export};
 use crate::text;
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ReadResourceRequestParams, ReadResourceResponse,
+    ReadResourceResult, Resource, ResourceContents, ServerCapabilities, ServerConfig,
+};
 use rmcp::schemars::{self, JsonSchema};
+use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -25,6 +32,9 @@ Typical order: list_media, view_media (look at the footage) and analyze_media fo
 preview (look at the edit), fix what is wrong with edit_clips or undo, then render and render_status.\n\
 Times are seconds. The main track has no gaps: clips play in order, and a transition overlaps a clip with the one before it. \
 Timeline positions of every item are in the reply to each edit.\n\
+To correct a picture: measure it, look at it closely (preview or view_media with `region` and `width`), set white_balance, then exposure, highlights, \
+shadows and curves, then denoise and last sharpen, both gently; then compare with the original and measure again. Judge by the pictures as well as the numbers. \
+read_video gives a short piece of video itself, for agents that can watch one.\n\
 Always look at a preview before a final render: check framing, exposure and that no text covers the subject. \
 Flat, grey, low-contrast footage is probably D-Log M and needs a LUT (`lut`), before any other color change.\n\
 The person may have the same project open in the ActionCut window and edit it too: read the reply to each edit, or get_project, rather than relying on what you saw earlier.\n\
@@ -44,6 +54,16 @@ struct Shared {
     store: Store,
     roots: Vec<PathBuf>,
     jobs: Mutex<BTreeMap<u32, Job>>,
+    /// Calls and small videos made so far, for names that are not used twice.
+    calls: AtomicU64,
+    pieces: AtomicU64,
+}
+
+/// Where `read_video` keeps its files, and how their addresses start.
+const PIECES: &str = "actioncut://video/";
+
+fn pieces(projects: &Path) -> PathBuf {
+    projects.join(".video")
 }
 
 #[derive(Clone)]
@@ -70,6 +90,10 @@ struct ViewArgs {
     to: Option<f64>,
     /// How many evenly spaced pictures, 1 to 24. Default 9. Fewer pictures are shown larger.
     count: Option<usize>,
+    /// Zoom in on a part: x, y, width, height as fractions of the picture, such as [0.4, 0.3, 0.2, 0.2]. Read from the original file.
+    region: Option<[f64; 4]>,
+    /// Width of each picture in pixels, up to 3840. Ask for more when small details matter; never larger than the source.
+    width: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -117,6 +141,33 @@ struct CreateArgs {
     target_lufs: Option<f64>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct ColorChange {
+    /// Stops, -4 to 4. 0 is unchanged.
+    exposure: Option<f32>,
+    /// 1 is unchanged, 0.5 to 2.
+    contrast: Option<f32>,
+    /// 1 is unchanged, 0 is black and white, up to 3.
+    saturation: Option<f32>,
+    /// -1 (cooler, bluer) to 1 (warmer).
+    temperature: Option<f32>,
+    /// -1 (greener) to 1 (more magenta).
+    tint: Option<f32>,
+    /// -1 (darker, brings back bright sky and clouds) to 1. Shadows stay.
+    highlights: Option<f32>,
+    /// -1 (deeper) to 1 (lifts dark areas). Highlights stay.
+    shadows: Option<f32>,
+}
+
+/// Points of [input, output], 0 to 1, inputs rising, at most 16. The ends stay at black and white unless given.
+#[derive(Deserialize, JsonSchema)]
+struct CurvesChange {
+    all: Option<Vec<[f32; 2]>>,
+    red: Option<Vec<[f32; 2]>>,
+    green: Option<Vec<[f32; 2]>>,
+    blue: Option<Vec<[f32; 2]>>,
+}
+
 /// Everything about how a clip looks and sounds. A field left out keeps its value.
 #[derive(Deserialize, JsonSchema, Default)]
 struct Settings {
@@ -135,7 +186,14 @@ struct Settings {
     zoom_end: Option<f64>,
     /// Path of a .cube 3D LUT, for example DJI's D-Log M to Rec.709. Empty text removes it.
     lut: Option<String>,
-    color: Option<Color>,
+    /// Only the values given change.
+    color: Option<ColorChange>,
+    /// Tone curves, applied after color. Only the lines given change; an empty list removes one.
+    curves: Option<CurvesChange>,
+    /// Noise reduction, 0 to 1, before color. 0.2 to 0.4 suits most dim footage; more smears texture.
+    denoise: Option<f64>,
+    /// Sharpening, 0 to 2, after color. 0.3 to 0.7 looks natural; look closely for halos.
+    sharpen: Option<f64>,
     /// Original ActionCut look: none, cinematic, warm, cool, vintage, vibrant, black_white.
     look: Option<ColorLook>,
     /// Look intensity from 0 to 1; independent of manual color and the input LUT.
@@ -282,6 +340,84 @@ struct PreviewArgs {
     to: Option<f64>,
     /// 1 to 24. Default 9.
     count: Option<usize>,
+    /// Zoom in on a part: x, y, width, height as fractions of the picture, such as [0.4, 0.3, 0.2, 0.2]. Read from the original file.
+    region: Option<[f64; 4]>,
+    /// Width of each picture in pixels, up to 3840. Ask for more when small details matter; never larger than the source.
+    width: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct MeasureArgs {
+    /// The edit to measure, with its corrections and without titles. Give this or `file`.
+    project: Option<String>,
+    /// A source file to measure as it is.
+    file: Option<String>,
+    /// Exact times, seconds. Leave out for evenly spaced ones.
+    times: Option<Vec<f64>>,
+    from: Option<f64>,
+    to: Option<f64>,
+    /// 1 to 24. Default 3.
+    count: Option<usize>,
+    /// Spots to read the color of, as [x, y] fractions of the picture.
+    points: Option<Vec<[f64; 2]>>,
+    /// Parts to measure on their own, such as the sky: x, y, width, height as fractions.
+    regions: Option<Vec<[f64; 4]>>,
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Against {
+    /// The footage without LUT, color, curves, noise reduction or sharpening. Default.
+    Original,
+    /// The version that undo would go back to.
+    Previous,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct CompareArgs {
+    project: String,
+    /// Timeline positions, seconds, 1 to 4. Default the middle.
+    times: Option<Vec<f64>>,
+    against: Option<Against>,
+    /// Zoom in on a part: x, y, width, height as fractions of the frame.
+    region: Option<[f64; 4]>,
+    /// Width of each picture in pixels.
+    width: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct WhiteBalanceArgs {
+    project: String,
+    /// Clip or overlay.
+    id: u32,
+    /// A spot that should be white or grey in the finished frame. Leave out to find grey things automatically.
+    point: Option<WhitePoint>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct WhitePoint {
+    /// Timeline position, seconds.
+    time: f64,
+    /// 0 left to 1 right.
+    x: f64,
+    /// 0 top to 1 bottom.
+    y: f64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ReadVideoArgs {
+    /// Read the finished edit. Give this or `file`.
+    project: Option<String>,
+    /// Read a source file.
+    file: Option<String>,
+    /// Seconds. Default the start.
+    from: Option<f64>,
+    /// Seconds. Default the end, but at most 60 seconds after `from`.
+    to: Option<f64>,
+    /// Shorter side in pixels, 144 to 1080. Default 360. Smaller files are easier to take in.
+    size: Option<u32>,
+    /// Put the video itself in the reply, if it is under 6 MB. Default false: the reply has a file path and a resource link that can be read over MCP.
+    inline: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema, Clone, Copy, PartialEq)]
@@ -356,6 +492,43 @@ fn frame_rate(fps: f64) -> Result<(u32, u32)> {
     bail!("fps {fps} is not supported");
 }
 
+fn inside(r: [f64; 4]) -> Result<[f64; 4]> {
+    let [x, y, w, h] = r;
+    if !(x >= 0.0 && y >= 0.0 && w > 0.0 && h > 0.0 && x + w <= 1.0001 && y + h <= 1.0001) {
+        bail!("region {r:?} must be [x, y, width, height] as fractions that stay inside the picture");
+    }
+    Ok(r)
+}
+
+fn view(region: Option<[f64; 4]>, width: Option<usize>) -> Result<View> {
+    if width.is_some_and(|w| !(64..=3840).contains(&w)) {
+        bail!("width must be between 64 and 3840");
+    }
+    Ok(View { region: region.map(inside).transpose()?, width })
+}
+
+/// Measures a finished picture as a whole, in spots and in parts.
+fn reading(px: &[u16], w: usize, h: usize, points: &[[f64; 2]], regions: &[[f64; 4]]) -> Value {
+    let mut v = Stats::of(px, w, h).report();
+    if !points.is_empty() {
+        let one = |[x, y]: &[f64; 2]| {
+            let c = measure::spot(px, w, h, *x, *y);
+            json!({"at": [x, y], "color": measure::hex(c), "rgb": c.map(|v| (v * 255.0).round() as u8)})
+        };
+        v["points"] = points.iter().map(one).collect();
+    }
+    if !regions.is_empty() {
+        let one = |r: &[f64; 4]| {
+            let (part, w, h) = measure::crop(px, w, h, *r);
+            let mut v = Stats::of(&part, w, h).report();
+            v["region"] = json!(r);
+            v
+        };
+        v["regions"] = regions.iter().map(one).collect();
+    }
+    v
+}
+
 fn times(list: Option<Vec<f64>>, from: f64, to: f64, count: Option<usize>) -> Result<Vec<f64>> {
     let t = match list {
         Some(t) if !t.is_empty() => t,
@@ -395,7 +568,10 @@ impl Shared {
 
     fn apply(&self, c: &mut Clip, s: Settings) -> Result<()> {
         macro_rules! set { ($($f:ident),*) => { $(if let Some(v) = s.$f { c.$f = v; })* } }
-        set!(speed, volume_db, mute, fit, focus_x, focus_y, color, look, look_strength, fade_in, fade_out);
+        set!(speed, volume_db, mute, fit, focus_x, focus_y, look, look_strength, denoise, sharpen, fade_in, fade_out);
+        macro_rules! part { ($name:ident: $($f:ident),*) => { if let Some(n) = s.$name { $(if let Some(v) = n.$f { c.$name.$f = v; })* } } }
+        part!(color: exposure, contrast, saturation, temperature, tint, highlights, shadows);
+        part!(curves: all, red, green, blue);
         if let Some(z) = s.zoom {
             (c.zoom, c.zoom_end) = (z, z);
         }
@@ -414,6 +590,40 @@ impl Shared {
         check_clip(c, media::probe(&c.file)?.duration)
     }
 
+    /// An edit, or a source file as if it were one.
+    fn either(&self, project: Option<&str>, file: Option<&str>) -> Result<Project> {
+        match (project, file) {
+            (Some(p), None) => self.store.load(p),
+            (None, Some(f)) => look::as_project(&media::probe(&self.media_file(f)?)?),
+            _ => bail!("give either project or file"),
+        }
+    }
+
+    /// Makes the small video that `read_video` hands over.
+    fn piece(&self, a: ReadVideoArgs) -> Result<(PathBuf, bool, Value)> {
+        const LONGEST: f64 = 60.0;
+        let p = self.either(a.project.as_deref(), a.file.as_deref())?;
+        let end = p.seconds(p.total_frames());
+        let from = a.from.unwrap_or(0.0);
+        let to = a.to.unwrap_or(end.min(from + LONGEST)).min(end);
+        if !(from >= 0.0 && to > from && to - from <= LONGEST + 0.01) {
+            bail!("the range must lie inside the {end:.2}s there are and last at most {LONGEST} seconds");
+        }
+        let size = a.size.unwrap_or(360);
+        if !(144..=1080).contains(&size) {
+            bail!("size must be between 144 and 1080");
+        }
+        let dir = pieces(&self.store.dir);
+        std::fs::create_dir_all(&dir)?;
+        let n = self.pieces.fetch_add(1, Ordering::Relaxed);
+        let file = dir.join(format!("{}-{n}.mp4", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let frames = p.frames(from)..p.frames(to).max(p.frames(from) + 1).min(p.total_frames());
+        let how = Export { draft: true, encoder: Encoder::X264 };
+        render::export_part(&p, &how, frames, Some(size), &file, &AtomicI64::new(0), &AtomicBool::new(false))?;
+        Ok((file, a.inline.unwrap_or(false), json!({"from": round(from), "to": round(to), "duration": round(end)})))
+    }
+
     fn clip(&self, p: &mut Project, n: NewClip) -> Result<Clip> {
         let file = self.media_file(&n.file)?;
         let info = media::probe(&file)?;
@@ -425,6 +635,16 @@ impl Shared {
         c.end = n.end.unwrap_or(c.end);
         self.apply(&mut c, n.settings)?;
         Ok(c)
+    }
+}
+
+/// Rounds away the tail that 32-bit numbers get in JSON.
+fn short(v: Value) -> Value {
+    match v {
+        Value::Number(n) => json!(round(n.as_f64().unwrap_or(0.0))),
+        Value::Array(a) => a.into_iter().map(short).collect(),
+        Value::Object(m) => Value::Object(m.into_iter().map(|(k, v)| (k, short(v))).collect()),
+        v => v,
     }
 }
 
@@ -446,9 +666,12 @@ fn describe(p: &Project) -> Value {
         put("focus_y", c.focus_y != 0.5, json!(c.focus_y));
         put("zoom", c.zoom != 1.0 || c.zoom_end != 1.0, json!([round(c.zoom), round(c.zoom_end)]));
         put("lut", c.lut.is_some(), json!(c.lut));
-        put("color", c.color != plain, json!(c.color));
+        put("color", c.color != plain, short(json!(c.color)));
+        put("curves", c.curves != Curves::default(), short(json!(c.curves)));
+        put("denoise", c.denoise != 0.0, json!(c.denoise));
+        put("sharpen", c.sharpen != 0.0, json!(c.sharpen));
         put("look", c.look != ColorLook::None, json!(c.look));
-        put("look_strength", c.look != ColorLook::None || c.look_strength != 1.0, json!(c.look_strength));
+        put("look_strength", c.look != ColorLook::None || c.look_strength != 1.0, short(json!(c.look_strength)));
         put("transition", c.transition.is_some(), json!(c.transition));
         put("fade_in", c.fade_in != 0.0, json!(c.fade_in));
         put("fade_out", c.fade_out != 0.0, json!(c.fade_out));
@@ -526,14 +749,14 @@ impl Server {
         )
     }
 
-    #[tool(description = "Look at a source file: a contact sheet of pictures with their times. Use count 1 to 4 to judge one moment closely.", annotations(read_only_hint = true))]
+    #[tool(description = "Look at a source file: a contact sheet of pictures with their times. Use count 1 to 4 to judge one moment closely, `region` to zoom in and `width` for more detail.", annotations(read_only_hint = true))]
     async fn view_media(&self, Parameters(a): Parameters<ViewArgs>) -> Reply {
         let s = self.shared.clone();
         picture(
             blocking(move || {
                 let (info, from, to) = look::probe_times(&s.media_file(&a.file)?, a.from, a.to)?;
                 let t = times(a.times, from, to, a.count)?;
-                let jpg = look::of_media(&info, &t)?;
+                let jpg = look::of_media(&info, &t, view(a.region, a.width)?)?;
                 Ok((jpg, json!({"times": t.iter().map(|v| round(*v)).collect::<Vec<_>>(), "duration": round(info.duration)})))
             })
             .await,
@@ -823,7 +1046,7 @@ impl Server {
         reply(self.shared.store.redo(&a.project).map(|p| describe(&p)))
     }
 
-    #[tool(description = "Look at the edit: a contact sheet of finished pictures with color, titles and transitions, exactly as they will render but smaller.", annotations(read_only_hint = true))]
+    #[tool(description = "Look at the edit: a contact sheet of finished pictures with color, titles and transitions, exactly as they will render but smaller. `region` zooms in on a part at full quality.", annotations(read_only_hint = true))]
     async fn preview(&self, Parameters(a): Parameters<PreviewArgs>) -> Reply {
         let s = self.shared.clone();
         picture(
@@ -831,10 +1054,143 @@ impl Server {
                 let p = s.store.load(&a.project)?;
                 let end = p.seconds(p.total_frames());
                 let t = times(a.times, a.from.unwrap_or(0.0).clamp(0.0, end), a.to.unwrap_or(end).clamp(0.0, end), a.count)?;
-                Ok((look::of_project(&p, &t)?, json!({"revision": p.revision, "duration": round(end)})))
+                Ok((look::of_project(&p, &t, view(a.region, a.width)?)?, json!({"revision": p.revision, "duration": round(end)})))
             })
             .await,
         )
+    }
+
+    #[tool(description = "Numbers about the picture, of an edit or a source file: brightness (percent, with percentiles), clipped highlights and blocked shadows (percent of pixels), \
+saturation, average color, sharpness (percent; soft footage is under about 35), noise (8-bit steps; over about 1.5 is visible) and the white balance change that would make grey things grey. \
+A low neutral_share means that suggestion is a guess. Can read the color of spots and measure parts such as the sky alone.", annotations(read_only_hint = true))]
+    async fn measure(&self, Parameters(a): Parameters<MeasureArgs>) -> Reply {
+        let s = self.shared.clone();
+        reply(
+            blocking(move || {
+                let p = s.either(a.project.as_deref(), a.file.as_deref())?.without_text();
+                let points = a.points.unwrap_or_default();
+                let regions = a.regions.unwrap_or_default();
+                if points.len() > 50 || regions.len() > 12 || points.iter().flatten().any(|v| !(0.0..=1.0).contains(v)) {
+                    bail!("give at most 50 points and 12 regions, as fractions from 0 to 1");
+                }
+                regions.iter().try_for_each(|r| inside(*r).map(|_| ()))?;
+                let end = p.seconds(p.total_frames());
+                let mut t = times(a.times, a.from.unwrap_or(0.0).clamp(0.0, end), a.to.unwrap_or(end).clamp(0.0, end), a.count.or(Some(3)))?;
+                t.sort_by(f64::total_cmp);
+                let mut r = render::Renderer::new(&p, None, false)?;
+                let list = t
+                    .iter()
+                    .map(|t| {
+                        let px = r.frame(p.frames(*t))?;
+                        let mut v = reading(&px, r.w, r.h, &points, &regions);
+                        v["time"] = json!(round(*t));
+                        Ok(v)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(json!({"size": [r.w, r.h], "duration": round(end), "pictures": list}))
+            })
+            .await,
+        )
+    }
+
+    #[tool(description = "Before and after side by side, with the numbers of both, to check that a correction helped and did no harm. Zoom in with `region` to judge sharpness, noise and halos.", annotations(read_only_hint = true))]
+    async fn compare(&self, Parameters(a): Parameters<CompareArgs>) -> Reply {
+        let s = self.shared.clone();
+        picture(
+            blocking(move || {
+                let after = s.store.load(&a.project)?;
+                let before = match a.against.unwrap_or(Against::Original) {
+                    Against::Original => after.uncorrected(),
+                    Against::Previous => s.store.previous(&a.project)?,
+                };
+                let view = view(a.region, a.width)?;
+                let end = after.seconds(after.total_frames());
+                let mut t = times(a.times, 0.0, end, Some(1))?;
+                if t.len() > 4 {
+                    bail!("compare at most 4 times at once");
+                }
+                t.sort_by(f64::total_cmp);
+                let jpg = look::compare(&before, &after, &t, view)?;
+                let measured = |p: Project| -> Result<Vec<Value>> {
+                    let p = p.without_text();
+                    let mut r = render::Renderer::new(&p, None, false)?;
+                    t.iter()
+                        .map(|t| {
+                            let px = r.frame(p.frames(*t))?;
+                            let (px, w, h) = measure::crop(&px, r.w, r.h, view.region.unwrap_or([0.0, 0.0, 1.0, 1.0]));
+                            Ok(Stats::of(&px, w, h).report())
+                        })
+                        .collect()
+                };
+                let (revision, before) = (before.revision, measured(before)?);
+                let list: Vec<Value> = t.iter().zip(before.into_iter().zip(measured(after.clone())?)).map(|(t, (b, a))| json!({"time": round(*t), "before": b, "after": a})).collect();
+                Ok((jpg, json!({"revision": after.revision, "before_revision": revision, "times": list})))
+            })
+            .await,
+        )
+    }
+
+    #[tool(description = "Set a clip's temperature and tint so that white and grey look neutral: automatically from the whole clip, or from a spot that should be white or grey (more reliable). The values are fixed for the clip, so the color does not drift, and can be changed afterwards with edit_clips. Look at the result: a sunset should usually stay warm.")]
+    async fn white_balance(&self, Parameters(a): Parameters<WhiteBalanceArgs>) -> Reply {
+        let s = self.shared.clone();
+        reply(
+            blocking(move || {
+                let p = s.store.load(&a.project)?;
+                let point = a.point.map(|p| [p.time, p.x, p.y]);
+                if point.is_some_and(|p| !(p[0] >= 0.0 && (0.0..=1.0).contains(&p[1]) && (0.0..=1.0).contains(&p[2]))) {
+                    bail!("the point needs a time from 0, and x and y between 0 and 1");
+                }
+                let c = look::white_balance(&p, a.id, point)?;
+                s.change(&a.project, |p| {
+                    let color = &mut p.clip_mut(a.id)?.color;
+                    let was = short(json!({"temperature": color.temperature, "tint": color.tint}));
+                    (color.temperature, color.tint) = (c.temperature, c.tint);
+                    let mut note = json!({"was": was, "now": short(json!({"temperature": c.temperature, "tint": c.tint}))});
+                    if point.is_none() {
+                        note["neutral_share"] = json!((c.share as f64 * 1000.0).round() / 10.0);
+                        if c.share < 0.12 {
+                            note["warning"] = json!("little in the picture is grey, so this is a guess; check it, or give a point");
+                        }
+                    }
+                    if c.temperature.abs() > 0.99 || c.tint.abs() > 0.99 {
+                        note["limit"] = json!("the color cast is stronger than white balance can take out");
+                    }
+                    Ok(note)
+                })
+            })
+            .await,
+        )
+    }
+
+    #[tool(description = "Get a piece of the video itself, with sound, as a small MP4: of the finished edit or of a source file, at most 60 seconds. For agents that can watch video, to judge motion, rhythm and sound. The reply has its path and a resource link; `inline` puts it in the reply. If you only take pictures, use preview or view_media.", annotations(read_only_hint = true))]
+    async fn read_video(&self, Parameters(a): Parameters<ReadVideoArgs>) -> Reply {
+        let s = self.shared.clone();
+        let made = blocking(move || s.piece(a)).await;
+        match made {
+            Err(e) => reply(Err(e)),
+            Ok((file, inline, note)) => {
+                let uri = format!("{PIECES}{}", file.file_name().unwrap_or_default().to_string_lossy());
+                let bytes = std::fs::metadata(&file).map_or(0, |m| m.len());
+                let mut note = note;
+                note["file"] = json!(file);
+                note["bytes"] = json!(bytes);
+                let mut content = vec![];
+                match std::fs::read(&file) {
+                    Ok(raw) if inline && bytes < 6_000_000 => {
+                        let data = base64::engine::general_purpose::STANDARD.encode(raw);
+                        content.push(ContentBlock::resource(ResourceContents::blob(data, &uri).with_mime_type("video/mp4")));
+                    }
+                    _ => {
+                        if inline {
+                            note["not_inline"] = json!("the video is over 6 MB; ask for less time or a smaller size");
+                        }
+                        content.push(ContentBlock::resource_link(Resource::new(&uri, "video").with_mime_type("video/mp4").with_size(bytes)));
+                    }
+                }
+                content.push(ContentBlock::text(note.to_string()));
+                Ok(CallToolResult::success(content))
+            }
+        }
     }
 
     #[tool(description = "Render the edit to an MP4 in the project's exports folder. Runs in the background; ask render_status for progress.")]
@@ -932,10 +1288,92 @@ impl Server {
     }
 }
 
+impl Server {
+    /// What the call is about, for the person watching the window.
+    fn describe_call(&self, r: &CallToolRequestParams) -> activity::Entry {
+        let none = Default::default();
+        let a = r.arguments.as_ref().unwrap_or(&none);
+        let first = |k: &str| a.get(k).and_then(|v| v.as_array()).and_then(|v| v.first());
+        let id = a.get("id").or_else(|| first("changes")?.get("id")).or_else(|| first("ids"));
+        let at = first("times").or(a.get("at")).or_else(|| a.get("point")?.get("time")).or(a.get("from"));
+        let text = |k: &str| a.get(k).and_then(|v| v.as_str()).map(String::from);
+        activity::Entry {
+            call: format!("{}-{}-{}", std::process::id(), activity::now() as u64, self.shared.calls.fetch_add(1, Ordering::Relaxed)),
+            time: activity::now(),
+            tool: r.name.to_string(),
+            project: text("project"),
+            file: text("file").map(PathBuf::from),
+            item: id.and_then(|v| v.as_u64()).map(|v| v as u32),
+            at: at.and_then(|v| v.as_f64()),
+            ..Default::default()
+        }
+    }
+
+    /// Fills in what an edit changed. `was` is the project before the call; the revision in the reply says
+    /// which versions the edit lies between, so a change the person made meanwhile is not taken for the agent's.
+    fn record(&self, e: &mut activity::Entry, was: Option<Project>, r: &CallToolResult) {
+        let first = r.content.iter().rev().find_map(|c| c.as_text()).map(|t| t.text.as_str()).unwrap_or("");
+        if r.is_error == Some(true) {
+            e.error = Some(first.chars().take(300).collect());
+            return;
+        }
+        let Some(name) = &e.project else { return };
+        let store = &self.shared.store;
+        let revision = serde_json::from_str::<Value>(first).ok().and_then(|v| v["revision"].as_u64());
+        let Some(now) = revision.and_then(|r| store.load(name).ok().filter(|p| p.revision == r).or_else(|| store.version(name, r).ok())) else { return };
+        let was = if matches!(e.tool.as_str(), "undo" | "redo") { was } else { store.version(name, now.revision.saturating_sub(1)).ok() };
+        if let Some(was) = was.filter(|w| w.revision != now.revision) {
+            e.changes = activity::changes(&was, &now);
+            (e.before, e.after) = (Some(activity::Version::of(&was)), Some(activity::Version::of(&now)));
+            e.item = e.item.or(e.changes.iter().find(|c| c.field != "removed").and_then(|c| c.id));
+        }
+    }
+}
+
+/// Tools that only look; nothing they do needs a before and after.
+fn edits(tool: &str) -> bool {
+    !matches!(
+        tool,
+        "status" | "list_projects" | "delete_project" | "list_media" | "view_media" | "analyze_media" | "create_project" | "get_project" | "preview" | "measure" | "compare" | "read_video" | "render" | "render_status" | "cancel_render"
+    )
+}
+
 #[tool_handler]
 impl ServerHandler for Server {
+    async fn call_tool(&self, request: CallToolRequestParams, context: RequestContext<RoleServer>) -> Result<CallToolResponse, rmcp::ErrorData> {
+        let mut e = self.describe_call(&request);
+        e.agent = context.peer.peer_info().map(|i| i.client_info.name.clone()).unwrap_or_default();
+        // Asking for progress over and over is not worth a line, and the log never gets in the way of the work.
+        let shown = !matches!(e.tool.as_str(), "render_status" | "status");
+        let dir = self.shared.store.dir.clone();
+        if shown {
+            let _ = activity::write(&dir, &e);
+        }
+        let was = e.project.as_deref().filter(|_| edits(&e.tool)).and_then(|p| self.shared.store.load(p).ok());
+        let r = Self::tool_router().call(ToolCallContext::new(self, request, context)).await;
+        if shown {
+            e.done = true;
+            match &r {
+                Ok(CallToolResponse::Complete(r)) if edits(&e.tool) || r.is_error == Some(true) => self.record(&mut e, was, r),
+                Err(err) => e.error = Some(err.message.to_string()),
+                _ => {}
+            }
+            let _ = activity::write(&dir, &e);
+        }
+        r
+    }
+
+    /// Only the small videos that `read_video` made can be read this way.
+    async fn read_resource(&self, r: ReadResourceRequestParams, _: RequestContext<RoleServer>) -> Result<ReadResourceResponse, rmcp::ErrorData> {
+        let missing = || rmcp::ErrorData::resource_not_found(format!("{} was not found", r.uri), None);
+        let name = r.uri.strip_prefix(PIECES).filter(|n| n.bytes().all(|b| b.is_ascii_digit() || b"-.mp".contains(&b)) && !n.contains("..")).ok_or_else(missing)?;
+        let raw = std::fs::read(pieces(&self.shared.store.dir).join(name)).map_err(|_| missing())?;
+        let data = base64::engine::general_purpose::STANDARD.encode(raw);
+        Ok(ReadResourceResult::new(vec![ResourceContents::blob(data, &r.uri).with_mime_type("video/mp4")]).into())
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_server_info(Implementation::new("actioncut", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }
@@ -946,7 +1384,15 @@ pub fn serve(projects: PathBuf, roots: Vec<PathBuf>) -> Result<()> {
     let projects = dunce::canonicalize(projects)?;
     let mut roots: Vec<PathBuf> = roots.iter().filter_map(|r| dunce::canonicalize(r).ok()).collect();
     roots.push(projects.clone());
-    let shared = Shared { store: Store { dir: projects }, roots, jobs: Default::default() };
+    let shared = Shared { store: Store { dir: projects }, roots, jobs: Default::default(), calls: Default::default(), pieces: Default::default() };
+    let _ = activity::trim(&shared.store.dir);
+    // Pieces are only for the conversation that asked; another agent's server may still be using new ones.
+    for f in std::fs::read_dir(pieces(&shared.store.dir)).into_iter().flatten().flatten() {
+        let old = f.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a.as_secs() > 86_400));
+        if old {
+            let _ = std::fs::remove_file(f.path());
+        }
+    }
     let server = Server { shared: Arc::new(shared) };
     tokio::runtime::Runtime::new()?.block_on(async {
         let running = server.serve(rmcp::transport::stdio()).await?;

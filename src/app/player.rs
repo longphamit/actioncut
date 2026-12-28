@@ -36,6 +36,8 @@ impl Clock {
 
 enum Order {
     Project(Box<Project>),
+    /// Another version to show in the left part of the picture, up to this share of its width.
+    Beside(Option<Box<Project>>, f32),
     Show(i64),
     Play(Arc<Clock>),
     Stop,
@@ -94,6 +96,10 @@ impl Player {
         }
     }
 
+    pub fn context(&self) -> &egui::Context {
+        &self.ctx
+    }
+
     pub fn set_project(&mut self, p: &Project, frame: i64) {
         let key = sound_key(p);
         if key != self.key {
@@ -106,6 +112,11 @@ impl Player {
         if !self.playing() {
             self.show(frame);
         }
+    }
+
+    /// Shows `before` left of `split`, 0 to 1, and the project right of it.
+    pub fn beside(&self, before: Option<Project>, split: f32) {
+        let _ = self.orders.send(Order::Beside(before.map(Box::new), split));
     }
 
     pub fn show(&self, frame: i64) {
@@ -260,6 +271,8 @@ fn stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
 fn paint(inbox: Receiver<Order>, board: Arc<Board>, ctx: egui::Context) {
     let mut renderer: Option<Renderer> = None;
     let mut project: Option<Project> = None;
+    let mut beside: (Option<Box<Project>>, f32) = (None, 0.0);
+    let mut second: Option<Renderer> = None;
     let mut clock: Option<Arc<Clock>> = None;
     let mut last = -1;
     loop {
@@ -279,6 +292,13 @@ fn paint(inbox: Receiver<Order>, board: Arc<Board>, ctx: egui::Context) {
                 Order::Project(p) => {
                     project = Some(*p);
                     changed = true;
+                }
+                Order::Beside(p, split) => {
+                    if p != beside.0 {
+                        second = None;
+                    }
+                    beside = (p, split);
+                    last = -1;
                 }
                 Order::Show(n) => show = Some(n),
                 Order::Play(c) => (clock, last) = (Some(c), -1),
@@ -300,7 +320,20 @@ fn paint(inbox: Receiver<Order>, board: Arc<Board>, ctx: egui::Context) {
             }
             let Some(r) = &mut renderer else { return Ok(()) };
             let mut put = |n: i64| -> anyhow::Result<()> {
-                let px = r.frame(n)?;
+                let mut px = r.frame(n)?;
+                if let (Some(b), split) = (&beside.0, beside.1) {
+                    if second.is_none() {
+                        second = Some(Renderer::new(b, Some(540), true)?);
+                    }
+                    let s = second.as_mut().unwrap();
+                    let left = ((r.w as f32 * split) as usize).min(r.w) * 3;
+                    if (s.w, s.h) == (r.w, r.h) && left > 0 && n < s.total() {
+                        let old = s.frame(n)?;
+                        for (to, from) in px.chunks_mut(r.w * 3).zip(old.chunks(r.w * 3)) {
+                            to[..left].copy_from_slice(&from[..left]);
+                        }
+                    }
+                }
                 *board.picture.lock().unwrap() = Some(Picture { frame: n, size: [r.w, r.h], rgb: to_rgb8(&px) });
                 ctx.request_repaint();
                 Ok(())
@@ -325,6 +358,7 @@ fn paint(inbox: Receiver<Order>, board: Arc<Board>, ctx: egui::Context) {
         if let Err(e) = result {
             clock = None;
             renderer = None;
+            second = None;
             board.playing.store(false, Ordering::Relaxed);
             *board.error.lock().unwrap() = Some(format!("{e:#}"));
             ctx.request_repaint();

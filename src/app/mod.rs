@@ -1,7 +1,9 @@
 //! The ActionCut window. It edits the same project files as the agent's server, so both can work on
 //! one video: every change is saved at once, and changes made elsewhere show up here.
 
+mod activity;
 mod loader;
+mod picture;
 mod player;
 mod timeline;
 
@@ -12,7 +14,9 @@ use crate::render::{self, Encoder, Export};
 use crate::text::Typesetter;
 use anyhow::Result;
 use eframe::egui::{self, Color32, Key, Modifiers, RichText, vec2};
+use activity::Watching;
 use loader::{Done, Job, Loader};
+use picture::{Ask, Compare, fine_panel};
 use player::Player;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -75,6 +79,12 @@ pub struct App {
     player: Player,
     picture: Option<egui::TextureHandle>,
 
+    watching: Watching,
+    compare: Option<Compare>,
+    /// A clip whose white balance is being worked out, or whose white spot the person is about to click.
+    balancing: Option<picture::Balancing>,
+    picking: Option<u32>,
+
     dialog: Dialog,
     new_name: String,
     new_shape: usize,
@@ -125,6 +135,10 @@ impl App {
             loader: Loader::new(&cc.egui_ctx),
             player: Player::new(&cc.egui_ctx),
             picture: None,
+            watching: Watching::default(),
+            compare: None,
+            balancing: None,
+            picking: None,
             dialog: Dialog::None,
             new_name: String::new(),
             new_shape: 0,
@@ -187,6 +201,7 @@ impl App {
         if self.p.clips.is_empty() {
             self.picture = None;
         }
+        self.send_beside();
         self.player.set_project(&self.p, self.frame);
     }
 
@@ -195,6 +210,8 @@ impl App {
         match self.store.load(name) {
             Ok(p) => {
                 self.player.stop();
+                self.show_beside(None);
+                self.picking = None;
                 self.pending_size = None;
                 if let Some(c) = p.clips.first() {
                     self.loader.ask(Job::Probe(c.file.clone()));
@@ -263,7 +280,8 @@ impl App {
             && p != self.saved
         {
             self.take(p);
-            self.say(Ok("Project vừa được cập nhật từ Claude".into()));
+            let by = self.watching.newest_editor(&self.store.dir, &self.p.name);
+            self.say(Ok(format!("Project vừa được {} cập nhật", by.unwrap_or("nơi khác"))));
         }
     }
 
@@ -487,7 +505,10 @@ impl App {
             return;
         }
         let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || hit(Modifiers::COMMAND, Key::Y) {
+        if hit(Modifiers::NONE, Key::Escape) {
+            self.picking = None;
+            self.show_beside(None);
+        } else if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || hit(Modifiers::COMMAND, Key::Y) {
             self.step(false);
         } else if hit(Modifiers::COMMAND, Key::Z) {
             self.step(true);
@@ -683,14 +704,14 @@ impl App {
     fn monitor(&mut self, ui: &mut egui::Ui) {
         let controls = 40.0;
         let space = ui.available_size() - vec2(0.0, controls);
-        let (rect, r) = ui.allocate_exact_size(space.max(vec2(10.0, 10.0)), egui::Sense::click());
+        let (rect, r) = ui.allocate_exact_size(space.max(vec2(10.0, 10.0)), egui::Sense::click_and_drag());
         let k = (rect.width() / self.p.width as f32).min(rect.height() / self.p.height as f32);
         let screen = egui::Rect::from_center_size(rect.center(), vec2(self.p.width as f32 * k, self.p.height as f32 * k));
         ui.painter().rect_filled(screen, 0.0, Color32::BLACK);
         if let Some(t) = &self.picture {
             ui.painter().image(t.id(), screen, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
-        if r.clicked() {
+        if !self.over_picture(ui, screen, &r) && r.clicked() {
             self.toggle_play();
         }
         ui.horizontal(|ui| {
@@ -713,6 +734,9 @@ impl App {
                 if ui.button("Vừa khung").on_hover_text("Hiện cả timeline. Ctrl + lăn chuột để phóng to, thu nhỏ").clicked() {
                     self.fit_timeline = true;
                 }
+                if !self.p.clips.is_empty() && ui.selectable_label(self.compare.is_some(), "So với gốc").on_hover_text("Bên trái là hình gốc chưa chỉnh màu, bên phải là bản hiện tại").clicked() {
+                    self.show_beside(if self.compare.is_some() { None } else { Some(Compare::original()) });
+                }
             });
         });
     }
@@ -720,6 +744,7 @@ impl App {
     fn inspector(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
         let mut changed = None;
+        let mut ask = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             if self.selected.is_some() && ui.button("Chỉnh clip tại vị trí phát").clicked() {
                 self.save_now();
@@ -738,11 +763,11 @@ impl App {
             let limit = |infos: &HashMap<PathBuf, MediaInfo>, c: &Clip| infos.get(&c.file).map_or(c.end, |i| i.duration);
             if let Some(i) = self.p.clips.iter().position(|c| c.id == id) {
                 let end = limit(&self.infos, &self.p.clips[i]);
-                clip_panel(ui, &mut self.p.clips[i], end, i > 0);
+                ask = clip_panel(ui, &mut self.p.clips[i], end, i > 0).map(|a| (id, a));
             } else if let Some(o) = self.p.overlays.iter_mut().find(|o| o.clip.id == id) {
                 overlay_panel(ui, o);
                 let end = limit(&self.infos, &o.clip);
-                clip_panel(ui, &mut o.clip, end, false);
+                ask = clip_panel(ui, &mut o.clip, end, false).map(|a| (id, a));
             } else if let Some(t) = self.p.titles.iter_mut().find(|t| t.id == id) {
                 title_panel(ui, t);
             } else if let Some(m) = self.p.music.iter_mut().find(|m| m.id == id) {
@@ -753,6 +778,11 @@ impl App {
         if let Some(id) = changed {
             self.touched = Some(id);
             self.refresh();
+        }
+        match ask {
+            Some((id, Ask::Auto)) => self.balance(id, None),
+            Some((id, Ask::Pick)) => self.picking = Some(id),
+            None => {}
         }
     }
 
@@ -1052,8 +1082,9 @@ fn grid(ui: &mut egui::Ui, name: &str, f: impl FnOnce(&mut egui::Ui)) {
     egui::Grid::new(name).num_columns(2).spacing([10.0, 6.0]).show(ui, f);
 }
 
-fn clip_panel(ui: &mut egui::Ui, c: &mut Clip, file: f64, can_join: bool) {
-    color_panel(ui, c);
+fn clip_panel(ui: &mut egui::Ui, c: &mut Clip, file: f64, can_join: bool) -> Option<Ask> {
+    let ask = color_panel(ui, c);
+    fine_panel(ui, c);
     grid(ui, "Clip", |ui| {
         let end = c.end;
         seconds(ui, "Từ", &mut c.start, 0.0..=(end - 0.1).max(0.0));
@@ -1115,9 +1146,11 @@ fn clip_panel(ui: &mut egui::Ui, c: &mut Clip, file: f64, can_join: bool) {
         seconds(ui, "Sáng dần", &mut c.fade_in, 0.0..=10.0);
         seconds(ui, "Tối dần", &mut c.fade_out, 0.0..=10.0);
     });
+    ask
 }
 
-fn color_panel(ui: &mut egui::Ui, c: &mut Clip) {
+fn color_panel(ui: &mut egui::Ui, c: &mut Clip) -> Option<Ask> {
+    let mut ask = None;
     grid(ui, "Màu", |ui| {
         ui.label("Bộ lọc");
         let looks = [
@@ -1157,15 +1190,28 @@ fn color_panel(ui: &mut egui::Ui, c: &mut Clip) {
         ui.end_row();
         slider32(ui, "Sáng", &mut c.color.exposure, -3.0..=3.0);
         slider32(ui, "Tương phản", &mut c.color.contrast, 0.5..=2.0);
+        slider32(ui, "Vùng sáng", &mut c.color.highlights, -1.0..=1.0);
+        slider32(ui, "Vùng tối", &mut c.color.shadows, -1.0..=1.0);
         slider32(ui, "Đậm màu", &mut c.color.saturation, 0.0..=3.0);
         slider32(ui, "Ấm / lạnh", &mut c.color.temperature, -1.0..=1.0);
         slider32(ui, "Hồng / lục", &mut c.color.tint, -1.0..=1.0);
+        ui.label("Cân trắng");
+        ui.horizontal(|ui| {
+            if ui.small_button("Tự động").on_hover_text("Tìm những chỗ màu xám, trắng trong clip rồi đặt Ấm / lạnh và Hồng / lục").clicked() {
+                ask = Some(Ask::Auto);
+            }
+            if ui.small_button("Chọn điểm trắng").on_hover_text("Rồi bấm vào một chỗ đáng lẽ phải trắng hoặc xám trên hình").clicked() {
+                ask = Some(Ask::Pick);
+            }
+        });
+        ui.end_row();
         ui.label("");
         if ui.small_button("Đặt lại chỉnh tay").clicked() {
             c.color = Color::default();
         }
         ui.end_row();
     });
+    ask
 }
 
 fn overlay_panel(ui: &mut egui::Ui, o: &mut Overlay) {
@@ -1293,6 +1339,8 @@ impl eframe::App for App {
         self.player.tick();
         self.watch();
         self.check_export();
+        self.check_balance();
+        self.watching.poll(&self.store.dir, false);
         self.keys(&ctx);
 
         if self.open {
@@ -1314,7 +1362,7 @@ impl eframe::App for App {
         }
         if self.open {
             egui::Panel::bottom("timeline").default_size(236.0).min_size(210.0).resizable(true).frame(egui::Frame::NONE).show(ui, |ui| self.timeline(ui));
-            egui::Panel::left("library").default_size(300.0).min_size(220.0).show(ui, |ui| self.library(ui));
+            egui::Panel::left("library").default_size(300.0).min_size(220.0).show(ui, |ui| self.side(ui));
             egui::Panel::right("inspector").default_size(330.0).min_size(300.0).show(ui, |ui| self.inspector(ui));
             egui::CentralPanel::default().show(ui, |ui| self.monitor(ui));
         } else {
