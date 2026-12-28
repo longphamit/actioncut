@@ -33,7 +33,19 @@ pub struct Typesetter {
 const PREFERRED: &[&str] = &["Segoe UI", "Helvetica Neue", "Arial", "Noto Sans", "Liberation Sans", "DejaVu Sans"];
 
 impl Typesetter {
-    pub fn new() -> Self {
+    /// Reading the installed fonts is slow, so the whole program shares one.
+    pub fn shared() -> std::sync::MutexGuard<'static, Typesetter> {
+        static ONE: std::sync::OnceLock<std::sync::Mutex<Typesetter>> = std::sync::OnceLock::new();
+        ONE.get_or_init(|| std::sync::Mutex::new(Typesetter::new())).lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The font file titles use by default, for the window's own text.
+    pub fn default_font(&self) -> Option<(Vec<u8>, u32)> {
+        let id = self.fonts.db().query(&cosmic_text::fontdb::Query { families: &[Family::Name(&self.family)], ..Default::default() })?;
+        self.fonts.db().with_face_data(id, |data, index| (data.to_vec(), index))
+    }
+
+    fn new() -> Self {
         let fonts = FontSystem::new();
         let has = |n: &str| fonts.db().faces().any(|f| f.families.iter().any(|(name, _)| name == n));
         let family = PREFERRED.iter().find(|n| has(n)).unwrap_or(&"sans-serif").to_string();

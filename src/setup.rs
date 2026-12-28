@@ -9,6 +9,13 @@ use std::path::{Path, PathBuf};
 
 const NAME: &str = "actioncut";
 
+/// Where a person's videos are, and where projects are kept unless told otherwise.
+pub fn default_folders() -> Result<(PathBuf, PathBuf)> {
+    let videos = dirs::video_dir().or_else(|| dirs::home_dir().map(|h| h.join("Videos"))).context("no home folder was found")?;
+    let projects = videos.join("ActionCut");
+    Ok((videos, projects))
+}
+
 /// Every place the Claude app may keep its settings. The Windows Store build has its own copy.
 fn claude_folders() -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = dirs::config_dir().map(|d| d.join("Claude")).into_iter().collect();

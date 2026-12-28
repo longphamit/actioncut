@@ -19,7 +19,7 @@ fn sheet(tiles: &[(String, Vec<u16>)], w: usize, h: usize, columns: usize) -> Re
     let strip = 26;
     let (sw, sh) = (columns * (w + gap) - gap, rows * (h + strip + gap) - gap);
     let mut all = vec![20u8; sw * sh * 3];
-    let mut setter = Typesetter::new();
+    let mut setter = Typesetter::shared();
     for (i, (label, px)) in tiles.iter().enumerate() {
         let mut bar = vec![20 * 257u16; w * strip * 3];
         let style = Style {
@@ -40,6 +40,19 @@ fn sheet(tiles: &[(String, Vec<u16>)], w: usize, h: usize, columns: usize) -> Re
     let mut jpg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 82).encode(&all, sw as u32, sh as u32, image::ExtendedColorType::Rgb8)?;
     Ok(jpg)
+}
+
+/// One small 8-bit RGB picture of a source file; returns its height.
+pub fn thumbnail(info: &MediaInfo, t: f64, w: usize) -> Result<(usize, Vec<u8>)> {
+    let h = ((w as f64 * info.height as f64 / info.width.max(1) as f64 / 2.0).round() as usize).max(1) * 2;
+    let mut c = ff::ffmpeg()?;
+    c.args(["-ss", &format!("{t:.3}"), "-i"]).arg(info.proxy.as_deref().unwrap_or(&info.path));
+    c.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("scale={w}:{h}:flags=area,format=rgb24"), "-f", "rawvideo", "-"]);
+    let raw = ff::run(c, "reading a picture")?;
+    if raw.len() != w * h * 3 {
+        bail!("there is no picture at {t:.2}s");
+    }
+    Ok((h, raw))
 }
 
 fn grid(count: usize, wide: bool) -> (usize, usize) {

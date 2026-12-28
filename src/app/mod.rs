@@ -1,0 +1,1132 @@
+//! The ActionCut window. It edits the same project files as the agent's server, so both can work on
+//! one video: every change is saved at once, and changes made elsewhere show up here.
+
+mod loader;
+mod player;
+mod timeline;
+
+use crate::edit;
+use crate::media::{self, AUDIO_EXT, MediaInfo};
+use crate::model::*;
+use crate::render::{self, Encoder, Export};
+use crate::text::Typesetter;
+use anyhow::Result;
+use eframe::egui::{self, Color32, Key, Modifiers, RichText, vec2};
+use loader::{Done, Job, Loader};
+use player::Player;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+use timeline::{Drag, time_text};
+
+#[derive(Serialize, Deserialize, Default)]
+struct Memory {
+    folders: Vec<PathBuf>,
+    project: Option<String>,
+}
+
+fn memory_file() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("ActionCut").join("window.json"))
+}
+
+struct Exporting {
+    file: PathBuf,
+    total: i64,
+    done: Arc<AtomicI64>,
+    stop: Arc<AtomicBool>,
+    result: Arc<Mutex<Option<Result<String, String>>>>,
+}
+
+#[derive(PartialEq, Clone, Copy)]
+enum Dialog {
+    None,
+    New,
+    Export,
+}
+
+pub struct App {
+    store: Store,
+    /// The project as shown. During a drag it is ahead of the file until the button is let go.
+    p: Project,
+    saved: Project,
+    stamp: Option<SystemTime>,
+    checked: Instant,
+    open: bool,
+
+    frame: i64,
+    selected: Option<u32>,
+    drag: Option<Drag>,
+    /// An item changed here that is not in the file yet.
+    touched: Option<u32>,
+    scale: f32,
+    scroll: f32,
+    fit_timeline: bool,
+
+    folders: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    infos: HashMap<PathBuf, MediaInfo>,
+    broken: HashMap<PathBuf, String>,
+    thumbs: HashMap<(PathBuf, u32), Option<egui::TextureHandle>>,
+    loader: Loader,
+    player: Player,
+    picture: Option<egui::TextureHandle>,
+
+    dialog: Dialog,
+    new_name: String,
+    new_shape: usize,
+    new_fps: u32,
+    export_final: bool,
+    export_codec: usize,
+    exporting: Option<Exporting>,
+    message: Option<(String, bool, Instant)>,
+}
+
+const SHAPES: [(&str, u32, u32); 4] =
+    [("Ngang 4K (3840x2160)", 3840, 2160), ("Ngang Full HD (1920x1080)", 1920, 1080), ("Dọc (1080x1920)", 1080, 1920), ("Vuông (1080x1080)", 1080, 1080)];
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext, projects: PathBuf, videos: PathBuf) -> Self {
+        style(&cc.egui_ctx);
+        let memory: Memory =
+            memory_file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut folders = vec![videos];
+        folders.extend(memory.folders);
+        folders.dedup();
+        let empty = Project::new("", 1920, 1080, (30, 1));
+        let mut app = App {
+            store: Store { dir: projects },
+            p: empty.clone(),
+            saved: empty,
+            stamp: None,
+            checked: Instant::now(),
+            open: false,
+            frame: 0,
+            selected: None,
+            drag: None,
+            touched: None,
+            scale: 60.0,
+            scroll: 0.0,
+            fit_timeline: true,
+            folders,
+            files: vec![],
+            infos: HashMap::new(),
+            broken: HashMap::new(),
+            thumbs: HashMap::new(),
+            loader: Loader::new(&cc.egui_ctx),
+            player: Player::new(&cc.egui_ctx),
+            picture: None,
+            dialog: Dialog::None,
+            new_name: String::new(),
+            new_shape: 1,
+            new_fps: 30,
+            export_final: true,
+            export_codec: 0,
+            exporting: None,
+            message: None,
+        };
+        for f in app.folders.clone() {
+            app.loader.ask(Job::Scan(f));
+        }
+        let names = app.store.list();
+        match memory.project.filter(|n| names.contains(n)).or(names.first().cloned()) {
+            Some(n) => app.open_project(&n),
+            None => app.dialog = Dialog::New,
+        }
+        if let Err(e) = crate::ff::ffmpeg_path().and(crate::ff::ffprobe_path()) {
+            app.say(Err(e));
+        }
+        app
+    }
+
+    fn remember(&self) {
+        let memory = Memory { folders: self.folders[1..].to_vec(), project: self.open.then(|| self.p.name.clone()) };
+        if let Some(f) = memory_file() {
+            let _ = std::fs::create_dir_all(f.parent().unwrap());
+            let _ = std::fs::write(f, serde_json::to_vec_pretty(&memory).unwrap());
+        }
+    }
+
+    fn say(&mut self, r: Result<String>) {
+        self.message = Some(match r {
+            Ok(s) => (s, true, Instant::now()),
+            Err(e) => (format!("{e:#}"), false, Instant::now()),
+        });
+    }
+
+    fn project_file(&self) -> Option<PathBuf> {
+        self.store.folder(&self.p.name).ok().map(|d| d.join("project.json"))
+    }
+
+    fn stamp_now(&self) -> Option<SystemTime> {
+        std::fs::metadata(self.project_file()?).ok()?.modified().ok()
+    }
+
+    /// Shows a version that is on disk.
+    fn take(&mut self, p: Project) {
+        self.saved = p.clone();
+        self.p = p;
+        self.touched = None;
+        self.stamp = self.stamp_now();
+        let known = |id| replace_ids(&self.p).contains(&id);
+        self.selected = self.selected.filter(|id| known(*id));
+        self.refresh();
+    }
+
+    /// Sends the shown project to the preview.
+    fn refresh(&mut self) {
+        self.frame = self.frame.clamp(0, (self.p.total_frames() - 1).max(0));
+        if self.p.clips.is_empty() {
+            self.picture = None;
+        }
+        self.player.set_project(&self.p, self.frame);
+    }
+
+    fn open_project(&mut self, name: &str) {
+        self.save_now();
+        match self.store.load(name) {
+            Ok(p) => {
+                self.player.stop();
+                (self.open, self.frame, self.selected, self.fit_timeline) = (true, 0, None, true);
+                self.take(p);
+                self.remember();
+            }
+            Err(e) => self.say(Err(e)),
+        }
+    }
+
+    fn change(&mut self, f: impl FnOnce(&mut Project) -> Result<()>) {
+        if !self.open {
+            self.dialog = Dialog::New;
+            return;
+        }
+        self.save_now();
+        match self.store.change(&self.p.name.clone(), f) {
+            Ok((p, ())) => self.take(p),
+            Err(e) => {
+                self.say(Err(e));
+                self.p = self.saved.clone();
+                self.refresh();
+            }
+        }
+    }
+
+    /// Saves an item that was changed by a drag or a control, once the person lets go.
+    fn save_touched(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.pointer.any_down()) && self.drag.is_none() && !ctx.text_edit_focused() {
+            self.save_now();
+        }
+    }
+
+    fn save_now(&mut self) {
+        let Some(id) = self.touched.take() else { return };
+        if self.p == self.saved {
+            return;
+        }
+        let mine = self.p.clone();
+        let infos = self.infos.clone();
+        self.change(|p| {
+            if !edit::replace_item(p, &mine, id) {
+                anyhow::bail!("mục này vừa bị xoá ở nơi khác");
+            }
+            for c in p.clips.iter().chain(p.overlays.iter().map(|o| &o.clip)).filter(|c| c.id == id) {
+                check_clip(c, infos.get(&c.file).map_or(c.end, |i| i.duration))?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Picks up edits made by the agent or another window.
+    fn watch(&mut self) {
+        if !self.open || self.touched.is_some() || self.drag.is_some() || self.checked.elapsed() < Duration::from_millis(400) {
+            return;
+        }
+        self.checked = Instant::now();
+        let now = self.stamp_now();
+        if now == self.stamp {
+            return;
+        }
+        self.stamp = now;
+        if let Ok(p) = self.store.load(&self.p.name)
+            && p != self.saved
+        {
+            self.take(p);
+            self.say(Ok("Project vừa được cập nhật từ Claude".into()));
+        }
+    }
+
+    fn step(&mut self, back: bool) {
+        if !self.open {
+            return;
+        }
+        self.save_now();
+        let name = self.p.name.clone();
+        let r = if back { self.store.undo(&name) } else { self.store.redo(&name) };
+        if let Ok(p) = r {
+            self.take(p);
+        }
+    }
+
+    fn seek(&mut self, frame: i64) {
+        let frame = frame.clamp(0, (self.p.total_frames() - 1).max(0));
+        if self.player.playing() || self.player.preparing() {
+            self.player.stop();
+        } else if frame == self.frame {
+            return;
+        }
+        self.frame = frame;
+        self.player.show(frame);
+    }
+
+    fn toggle_play(&mut self) {
+        if self.player.playing() || self.player.preparing() {
+            self.player.stop();
+        } else if !self.p.clips.is_empty() {
+            let at_end = self.frame >= self.p.total_frames() - 1;
+            self.player.play(if at_end { 0 } else { self.frame });
+        }
+    }
+
+    fn known(&mut self, file: &Path) -> Option<MediaInfo> {
+        if !self.infos.contains_key(file) {
+            match media::probe(file) {
+                Ok(i) => {
+                    self.infos.insert(file.to_path_buf(), i);
+                }
+                Err(e) => self.say(Err(e)),
+            }
+        }
+        self.infos.get(file).cloned()
+    }
+
+    fn add_clip(&mut self, file: &Path, index: Option<usize>) {
+        let Some(info) = self.known(file) else { return };
+        if !info.has_video {
+            return self.add_music(file, 0.0);
+        }
+        let first = self.p.clips.is_empty();
+        self.change(|p| {
+            let c = Clip::new(p.take_id(), info.path, info.duration);
+            p.clips.insert(index.unwrap_or(usize::MAX).min(p.clips.len()), c);
+            Ok(())
+        });
+        self.fit_timeline |= first;
+    }
+
+    fn add_overlay(&mut self, file: &Path, at: f64) {
+        let Some(info) = self.known(file) else { return };
+        self.change(|p| {
+            let mut clip = Clip::new(p.take_id(), info.path, info.duration);
+            clip.mute = true;
+            p.overlays.push(Overlay { at, rect: [0.0, 0.0, 1.0, 1.0], clip });
+            Ok(())
+        });
+    }
+
+    fn add_music(&mut self, file: &Path, at: f64) {
+        let Some(info) = self.known(file) else { return };
+        self.change(|p| {
+            let id = p.take_id();
+            p.music.push(Music {
+                id,
+                file: info.path,
+                at,
+                start: 0.0,
+                duration: None,
+                volume_db: -12.0,
+                fade_in: 0.5,
+                fade_out: 2.0,
+                repeat: true,
+                duck_db: 0.0,
+            });
+            Ok(())
+        });
+    }
+
+    fn add_title(&mut self) {
+        let at = self.p.seconds(self.frame);
+        let mut new = None;
+        self.change(|p| {
+            let id = p.take_id();
+            new = Some(id);
+            p.titles.push(Title {
+                id,
+                text: "Tiêu đề".into(),
+                at,
+                duration: 3.0,
+                place: Place::Center,
+                size: 9.0,
+                color: "#ffffff".into(),
+                bold: true,
+                background: false,
+                fade: 0.3,
+                font: None,
+            });
+            Ok(())
+        });
+        self.selected = new;
+        // Past the fade-in, so that the new title can be seen at once.
+        self.seek(self.p.frames(at + 0.5));
+    }
+
+    fn split(&mut self) {
+        let at = self.p.seconds(self.frame);
+        self.change(|p| p.split(at).map(|_| ()));
+    }
+
+    fn delete(&mut self) {
+        if let Some(id) = self.selected.take() {
+            self.change(|p| {
+                edit::remove(p, id);
+                Ok(())
+            });
+        }
+    }
+
+    fn collect(&mut self, ctx: &egui::Context) {
+        while let Ok(d) = self.loader.done.try_recv() {
+            match d {
+                Done::Files(dir, found) => {
+                    let own = self.store.dir.clone();
+                    self.files.retain(|f| !f.starts_with(&dir));
+                    self.files.extend(found.into_iter().filter(|f| !f.starts_with(&own) || dir.starts_with(&own)));
+                    self.files.sort();
+                    self.files.dedup();
+                }
+                Done::Info(p, Ok(i)) => {
+                    self.infos.insert(p, i);
+                }
+                Done::Info(p, Err(e)) => {
+                    self.broken.insert(p, e);
+                }
+                Done::Thumb(p, t, picture) => {
+                    let texture = picture.map(|i| ctx.load_texture("thumb", i, Default::default()));
+                    self.thumbs.insert((p, t), texture);
+                }
+            }
+        }
+        if let Some(p) = self.player.picture() {
+            if self.player.playing() {
+                self.frame = p.frame;
+            }
+            let image = egui::ColorImage::from_rgb(p.size, &p.rgb);
+            match &mut self.picture {
+                Some(t) => t.set(image, Default::default()),
+                None => self.picture = Some(ctx.load_texture("picture", image, Default::default())),
+            }
+        }
+        if let Some(e) = self.player.error() {
+            self.say(Err(anyhow::anyhow!(e)));
+        }
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        for f in dropped {
+            self.import(f);
+        }
+    }
+
+    /// Files or folders from outside, dropped on the window or chosen in a dialog.
+    fn import(&mut self, path: PathBuf) {
+        let path = dunce::canonicalize(&path).unwrap_or(path);
+        if path.is_dir() {
+            if !self.folders.contains(&path) {
+                self.folders.push(path.clone());
+                self.remember();
+            }
+            self.loader.ask_again(Job::Scan(path));
+        } else if media::has_ext(&path, media::VIDEO_EXT) || media::has_ext(&path, AUDIO_EXT) {
+            if !self.files.contains(&path) {
+                self.files.push(path);
+                self.files.sort();
+            }
+        } else {
+            self.say(Err(anyhow::anyhow!("{} không phải file video hay nhạc", path.display())));
+        }
+    }
+
+    fn keys(&mut self, ctx: &egui::Context) {
+        if ctx.text_edit_focused() || self.dialog != Dialog::None {
+            return;
+        }
+        let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || hit(Modifiers::COMMAND, Key::Y) {
+            self.step(false);
+        } else if hit(Modifiers::COMMAND, Key::Z) {
+            self.step(true);
+        } else if hit(Modifiers::NONE, Key::Space) {
+            self.toggle_play();
+        } else if hit(Modifiers::NONE, Key::S) {
+            self.split();
+        } else if hit(Modifiers::NONE, Key::Delete) || hit(Modifiers::NONE, Key::Backspace) {
+            self.delete();
+        } else if hit(Modifiers::NONE, Key::ArrowLeft) {
+            self.seek(self.frame - 1);
+        } else if hit(Modifiers::NONE, Key::ArrowRight) {
+            self.seek(self.frame + 1);
+        } else if hit(Modifiers::NONE, Key::Home) {
+            self.seek(0);
+        } else if hit(Modifiers::NONE, Key::End) {
+            self.seek(i64::MAX);
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_centered(|ui| {
+            let mut pick = None;
+            egui::ComboBox::from_id_salt("project").width(220.0).selected_text(if self.open { self.p.name.as_str() } else { "Chưa có project" }).show_ui(ui, |ui| {
+                for n in self.store.list() {
+                    if ui.selectable_label(self.open && n == self.p.name, &n).clicked() {
+                        pick = Some(n);
+                    }
+                }
+            });
+            if let Some(n) = pick {
+                self.open_project(&n);
+            }
+            if ui.button("Project mới").clicked() {
+                self.dialog = Dialog::New;
+            }
+            ui.separator();
+            let (undo, redo) = if self.open { self.store.can_step(&self.p.name) } else { (false, false) };
+            if ui.add_enabled(undo, egui::Button::new("Hoàn tác")).on_hover_text("Ctrl+Z").clicked() {
+                self.step(true);
+            }
+            if ui.add_enabled(redo, egui::Button::new("Làm lại")).on_hover_text("Ctrl+Y").clicked() {
+                self.step(false);
+            }
+            ui.separator();
+            if ui.add_enabled(!self.p.clips.is_empty(), egui::Button::new("Tách")).on_hover_text("Tách clip tại vạch đỏ (phím S)").clicked() {
+                self.split();
+            }
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Xoá")).on_hover_text("Xoá mục đang chọn (phím Delete)").clicked() {
+                self.delete();
+            }
+            if ui.add_enabled(self.open, egui::Button::new("Thêm chữ")).clicked() {
+                self.add_title();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let b = egui::Button::new(RichText::new("Xuất video").strong().color(Color32::BLACK)).fill(Color32::from_rgb(255, 200, 60));
+                if ui.add_enabled(!self.p.clips.is_empty(), b).clicked() {
+                    self.dialog = Dialog::Export;
+                }
+                if let Some(e) = &self.exporting {
+                    let part = e.done.load(Ordering::Relaxed) as f32 / e.total.max(1) as f32;
+                    ui.add(egui::ProgressBar::new(part).desired_width(120.0).show_percentage());
+                }
+            });
+        });
+    }
+
+    fn library(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.strong("Thư viện");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Thêm thư mục").clicked()
+                    && let Some(d) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.import(d);
+                }
+                if ui.button("Tải lại").on_hover_text("Tìm lại file mới trong các thư mục").clicked() {
+                    for f in self.folders.clone() {
+                        self.loader.ask_again(Job::Scan(f));
+                    }
+                }
+            });
+        });
+        ui.separator();
+        if self.files.is_empty() {
+            ui.label("Chưa có video. Bấm Thêm thư mục, hoặc kéo file từ máy thả vào cửa sổ này.");
+        }
+        let mut add = None;
+        const ROW: f32 = 58.0;
+        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, ROW, self.files.len(), |ui, range| {
+            for i in range {
+                let file = self.files[i].clone();
+                let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), egui::Sense::click_and_drag());
+                if !self.infos.contains_key(&file) && !self.broken.contains_key(&file) {
+                    self.loader.ask(Job::Probe(file.clone()));
+                }
+                let info = self.infos.get(&file).cloned();
+                if r.hovered() {
+                    ui.painter().rect_filled(rect, 4.0, Color32::from_gray(52));
+                }
+                let frame = egui::Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(88.0, 50.0));
+                ui.painter().rect_filled(frame, 3.0, Color32::from_gray(18));
+                if let Some(i) = info.as_ref().filter(|i| i.has_video) {
+                    if let Some(t) = self.thumb(&file, i.duration / 2.0) {
+                        let k = (frame.width() / i.width as f32).min(frame.height() / i.height as f32);
+                        let r = egui::Rect::from_center_size(frame.center(), vec2(i.width as f32 * k, i.height as f32 * k));
+                        ui.painter().image(t, r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                } else if info.is_some() {
+                    ui.painter().text(frame.center(), egui::Align2::CENTER_CENTER, "Nhạc", egui::FontId::proportional(13.0), Color32::from_rgb(110, 210, 160));
+                }
+                let paint = ui.painter().with_clip_rect(rect.shrink(2.0));
+                let left = frame.right() + 8.0;
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                paint.text(egui::pos2(left, rect.top() + 18.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), Color32::from_gray(230));
+                let note = match (&info, self.broken.get(&file)) {
+                    (Some(i), _) if i.has_video => format!("{}  {}x{}  {:.0} fps", time_text(i.duration), i.width, i.height, i.fps),
+                    (Some(i), _) => time_text(i.duration),
+                    (None, Some(_)) => "Không đọc được".into(),
+                    _ => "Đang đọc...".into(),
+                };
+                paint.text(egui::pos2(left, rect.top() + 38.0), egui::Align2::LEFT_CENTER, note, egui::FontId::proportional(12.0), Color32::from_gray(150));
+                if info.is_some() {
+                    r.dnd_set_drag_payload(file.clone());
+                    if r.double_clicked() {
+                        add = Some(file.clone());
+                    }
+                    r.on_hover_text("Kéo xuống timeline, hoặc nhấp đúp để thêm vào cuối");
+                } else if let Some(e) = self.broken.get(&file) {
+                    r.on_hover_text(e);
+                }
+            }
+        });
+        if let Some(f) = add {
+            self.add_clip(&f, None);
+        }
+        if let (Some(f), Some(at)) = (egui::DragAndDrop::payload::<PathBuf>(ui.ctx()), ui.input(|i| i.pointer.latest_pos())) {
+            let paint = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("dragged")));
+            paint.text(at + vec2(14.0, 14.0), egui::Align2::LEFT_TOP, f.file_name().unwrap_or_default().to_string_lossy(), egui::FontId::proportional(13.0), Color32::WHITE);
+        }
+    }
+
+    fn monitor(&mut self, ui: &mut egui::Ui) {
+        let controls = 40.0;
+        let space = ui.available_size() - vec2(0.0, controls);
+        let (rect, r) = ui.allocate_exact_size(space.max(vec2(10.0, 10.0)), egui::Sense::click());
+        let k = (rect.width() / self.p.width as f32).min(rect.height() / self.p.height as f32);
+        let screen = egui::Rect::from_center_size(rect.center(), vec2(self.p.width as f32 * k, self.p.height as f32 * k));
+        ui.painter().rect_filled(screen, 0.0, Color32::BLACK);
+        if let Some(t) = &self.picture {
+            ui.painter().image(t.id(), screen, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        if r.clicked() {
+            self.toggle_play();
+        }
+        ui.horizontal(|ui| {
+            ui.set_height(controls - 8.0);
+            let label = if self.player.preparing() {
+                "Đang trộn tiếng..."
+            } else if self.player.playing() {
+                "Dừng"
+            } else {
+                "Phát"
+            };
+            if ui.add_sized([130.0, 28.0], egui::Button::new(label)).on_hover_text("Phím cách").clicked() {
+                self.toggle_play();
+            }
+            if ui.button("Về đầu").clicked() {
+                self.seek(0);
+            }
+            ui.monospace(format!("{} / {}", time_text(self.p.seconds(self.frame)), time_text(self.p.seconds(self.p.total_frames()))));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Vừa khung").on_hover_text("Hiện cả timeline. Ctrl + lăn chuột để phóng to, thu nhỏ").clicked() {
+                    self.fit_timeline = true;
+                }
+            });
+        });
+    }
+
+    fn inspector(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        let before = self.p.clone();
+        let id = self.selected;
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            let Some(id) = id else { return self.project_panel(ui) };
+            let limit = |infos: &HashMap<PathBuf, MediaInfo>, c: &Clip| infos.get(&c.file).map_or(c.end, |i| i.duration);
+            if let Some(i) = self.p.clips.iter().position(|c| c.id == id) {
+                let end = limit(&self.infos, &self.p.clips[i]);
+                clip_panel(ui, &mut self.p.clips[i], end, i > 0);
+            } else if let Some(o) = self.p.overlays.iter_mut().find(|o| o.clip.id == id) {
+                overlay_panel(ui, o);
+                let end = limit(&self.infos, &o.clip);
+                clip_panel(ui, &mut o.clip, end, false);
+            } else if let Some(t) = self.p.titles.iter_mut().find(|t| t.id == id) {
+                title_panel(ui, t);
+            } else if let Some(m) = self.p.music.iter_mut().find(|m| m.id == id) {
+                music_panel(ui, m);
+            }
+        });
+        if self.p != before {
+            self.touched = id;
+            self.refresh();
+        }
+    }
+
+    fn project_panel(&mut self, ui: &mut egui::Ui) {
+        ui.strong("Project");
+        ui.label(format!("{}x{}, {:.4} fps", self.p.width, self.p.height, self.p.fps()));
+        ui.label(format!("{} clip, dài {}", self.p.clips.len(), time_text(self.p.seconds(self.p.total_frames()))));
+        ui.add_space(8.0);
+        let mut even = self.p.target_lufs.is_some();
+        if ui.checkbox(&mut even, "Chỉnh âm lượng chuẩn YouTube (-14 LUFS)").clicked() {
+            self.change(|p| {
+                p.target_lufs = even.then_some(-14.0);
+                Ok(())
+            });
+        }
+        ui.add_space(8.0);
+        ui.label(format!("Phụ đề: {} câu", self.p.subtitles.len()));
+        ui.horizontal(|ui| {
+            if ui.button("Nhập file .srt").clicked()
+                && let Some(f) = rfd::FileDialog::new().add_filter("Phụ đề", &["srt"]).pick_file()
+            {
+                let read = std::fs::read_to_string(&f).map_err(anyhow::Error::from).and_then(|t| parse_srt(&t));
+                match read {
+                    Ok(cues) if !cues.is_empty() => self.change(|p| {
+                        p.subtitles = cues;
+                        Ok(())
+                    }),
+                    Ok(_) => self.say(Err(anyhow::anyhow!("file này không có phụ đề"))),
+                    Err(e) => self.say(Err(e)),
+                }
+            }
+            if !self.p.subtitles.is_empty() && ui.button("Xoá phụ đề").clicked() {
+                self.change(|p| {
+                    p.subtitles.clear();
+                    Ok(())
+                });
+            }
+        });
+        ui.add_space(12.0);
+        ui.weak("Bấm vào một mục trên timeline để chỉnh nó ở đây.\n\nClaude đang sửa cùng project này thì cửa sổ sẽ tự cập nhật.");
+    }
+
+    fn dialogs(&mut self, ctx: &egui::Context) {
+        match self.dialog {
+            Dialog::None => {}
+            Dialog::New => {
+                let mut close = false;
+                let m = egui::Modal::new(egui::Id::unique("new")).show(ctx, |ui| {
+                    ui.set_width(360.0);
+                    ui.heading("Project mới");
+                    ui.add_space(8.0);
+                    let name = ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text("Tên project").desired_width(f32::INFINITY));
+                    if self.new_name.is_empty() && !name.has_focus() {
+                        name.request_focus();
+                    }
+                    ui.add_space(6.0);
+                    for (i, s) in SHAPES.iter().enumerate() {
+                        ui.radio_value(&mut self.new_shape, i, s.0);
+                    }
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Khung hình/giây");
+                        for f in [24, 25, 30, 50, 60] {
+                            ui.selectable_value(&mut self.new_fps, f, f.to_string());
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                        let ready = !self.new_name.trim().is_empty();
+                        if ui.add_enabled(ready, egui::Button::new("Tạo")).clicked() || (enter && ready) {
+                            let (_, w, h) = SHAPES[self.new_shape];
+                            let p = Project::new(self.new_name.trim(), w, h, (self.new_fps, 1));
+                            match std::fs::create_dir_all(&self.store.dir).map_err(Into::into).and_then(|_| self.store.create(&p)) {
+                                Ok(()) => {
+                                    self.open_project(&p.name);
+                                    self.new_name.clear();
+                                    close = true;
+                                }
+                                Err(e) => self.say(Err(e)),
+                            }
+                        }
+                        close |= ui.button("Huỷ").clicked();
+                    });
+                });
+                if close || m.should_close() {
+                    self.dialog = Dialog::None;
+                }
+            }
+            Dialog::Export => {
+                let mut close = false;
+                let m = egui::Modal::new(egui::Id::unique("export")).show(ctx, |ui| {
+                    ui.set_width(380.0);
+                    ui.heading("Xuất video");
+                    ui.add_space(8.0);
+                    if let Some(e) = &self.exporting {
+                        let done = e.done.load(Ordering::Relaxed);
+                        ui.add(egui::ProgressBar::new(done as f32 / e.total.max(1) as f32).show_percentage());
+                        ui.label(if done == 0 { "Đang trộn tiếng..." } else { "Bạn có thể đóng bảng này và edit tiếp." });
+                        ui.horizontal(|ui| {
+                            if ui.button("Dừng xuất").clicked() {
+                                e.stop.store(true, Ordering::Relaxed);
+                            }
+                            close |= ui.button("Đóng").clicked();
+                        });
+                        return;
+                    }
+                    ui.radio_value(&mut self.export_final, true, format!("Bản đầy đủ ({}x{}) từ file gốc", self.p.width, self.p.height));
+                    ui.radio_value(&mut self.export_final, false, "Bản nháp nhỏ, xuất nhanh");
+                    ui.add_space(6.0);
+                    ui.add_enabled_ui(self.export_final, |ui| {
+                        for (i, s) in ["H.264, xem được ở mọi nơi", "H.265, file nhỏ hơn nhưng chậm", "H.264 bằng card đồ hoạ, nhanh nhất"].iter().enumerate() {
+                            ui.radio_value(&mut self.export_codec, i, *s);
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Bắt đầu xuất").clicked() {
+                            self.start_export();
+                        }
+                        close |= ui.button("Đóng").clicked();
+                    });
+                });
+                if close || m.should_close() {
+                    self.dialog = Dialog::None;
+                }
+            }
+        }
+    }
+
+    fn start_export(&mut self) {
+        let dir = match self.store.folder(&self.p.name).and_then(|d| Ok(std::fs::create_dir_all(d.join("exports")).map(|_| d.join("exports"))?)) {
+            Ok(d) => d,
+            Err(e) => return self.say(Err(e)),
+        };
+        let draft = !self.export_final;
+        let file = render::unused_name(&dir, &format!("{}{}", self.p.name, if draft { " draft" } else { "" }));
+        let e = Exporting { file: file.clone(), total: self.p.total_frames(), done: Default::default(), stop: Default::default(), result: Default::default() };
+        let how = Export { draft, encoder: [Encoder::X264, Encoder::X265, Encoder::Gpu][self.export_codec] };
+        let (p, done, stop, result) = (self.p.clone(), e.done.clone(), e.stop.clone(), e.result.clone());
+        std::thread::spawn(move || {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render::export(&p, &how, &file, &done, &stop)));
+            *result.lock().unwrap() = Some(match r {
+                Ok(r) => r.map_err(|e| format!("{e:#}")),
+                Err(_) => Err("lỗi bên trong khi xuất video".into()),
+            });
+        });
+        self.exporting = Some(e);
+    }
+
+    fn check_export(&mut self) {
+        let finished = self.exporting.as_ref().and_then(|e| e.result.lock().unwrap().take());
+        if let Some(r) = finished {
+            let e = self.exporting.take().unwrap();
+            match r {
+                Ok(_) => {
+                    self.say(Ok(format!("Đã xuất xong: {}", e.file.display())));
+                    self.dialog = Dialog::None;
+                    show_in_folder(&e.file);
+                }
+                Err(_) if e.stop.load(Ordering::Relaxed) => self.say(Ok("Đã dừng xuất video".into())),
+                Err(m) => self.say(Err(anyhow::anyhow!("Xuất video không được: {m}"))),
+            }
+        }
+    }
+}
+
+fn replace_ids(p: &Project) -> Vec<u32> {
+    let mut v: Vec<u32> = p.clips.iter().chain(p.overlays.iter().map(|o| &o.clip)).map(|c| c.id).collect();
+    v.extend(p.titles.iter().map(|t| t.id).chain(p.music.iter().map(|m| m.id)));
+    v
+}
+
+fn show_in_folder(file: &Path) {
+    let mut c;
+    if cfg!(windows) {
+        c = std::process::Command::new("explorer");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // explorer wants the quotes around the path only, not around the whole argument.
+            c.raw_arg(format!("/select,\"{}\"", file.display()));
+        }
+    } else if cfg!(target_os = "macos") {
+        c = std::process::Command::new("open");
+        c.arg("-R").arg(file);
+    } else {
+        return;
+    }
+    let _ = c.spawn();
+}
+
+fn slider(ui: &mut egui::Ui, name: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, unit: &str) {
+    ui.label(name);
+    ui.add(egui::Slider::new(v, range).suffix(unit).max_decimals(2));
+    ui.end_row();
+}
+
+fn slider32(ui: &mut egui::Ui, name: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>) {
+    ui.label(name);
+    ui.add(egui::Slider::new(v, range).max_decimals(2));
+    ui.end_row();
+}
+
+fn seconds(ui: &mut egui::Ui, name: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>) {
+    ui.label(name);
+    ui.add(egui::DragValue::new(v).range(range).speed(0.05).suffix(" giây").max_decimals(2));
+    ui.end_row();
+}
+
+fn grid(ui: &mut egui::Ui, name: &str, f: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(8.0);
+    ui.strong(name);
+    egui::Grid::new(name).num_columns(2).spacing([10.0, 6.0]).show(ui, f);
+}
+
+fn clip_panel(ui: &mut egui::Ui, c: &mut Clip, file: f64, can_join: bool) {
+    grid(ui, "Clip", |ui| {
+        let end = c.end;
+        seconds(ui, "Từ", &mut c.start, 0.0..=(end - 0.1).max(0.0));
+        let start = c.start;
+        seconds(ui, "Đến", &mut c.end, start + 0.1..=file.max(start + 0.1));
+        ui.label("Tốc độ");
+        ui.add(egui::Slider::new(&mut c.speed, 0.1..=8.0).logarithmic(true).suffix("x").max_decimals(2));
+        ui.end_row();
+        ui.label("");
+        ui.horizontal(|ui| {
+            for s in [0.25, 0.5, 1.0, 2.0, 4.0] {
+                if ui.small_button(format!("{s}x")).clicked() {
+                    c.speed = s;
+                }
+            }
+        });
+        ui.end_row();
+    });
+    grid(ui, "Âm thanh", |ui| {
+        ui.label("Tắt tiếng");
+        ui.checkbox(&mut c.mute, "");
+        ui.end_row();
+        slider(ui, "Âm lượng", &mut c.volume_db, -40.0..=20.0, " dB");
+    });
+    grid(ui, "Khung hình", |ui| {
+        ui.label("Kiểu");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut c.fit, Fit::Fill, "Lấp đầy");
+            ui.selectable_value(&mut c.fit, Fit::Fit, "Viền đen");
+            ui.selectable_value(&mut c.fit, Fit::Blur, "Nền mờ");
+        });
+        ui.end_row();
+        slider(ui, "Lệch ngang", &mut c.focus_x, 0.0..=1.0, "");
+        slider(ui, "Lệch dọc", &mut c.focus_y, 0.0..=1.0, "");
+        slider(ui, "Zoom đầu", &mut c.zoom, 0.5..=4.0, "x");
+        slider(ui, "Zoom cuối", &mut c.zoom_end, 0.5..=4.0, "x");
+    });
+    grid(ui, "Màu", |ui| {
+        ui.label("LUT");
+        ui.horizontal(|ui| {
+            let name = c.lut.as_ref().and_then(|l| l.file_stem()).map_or("Chọn file .cube".into(), |n| {
+                let n = n.to_string_lossy();
+                if n.chars().count() > 18 { n.chars().take(17).chain(['…']).collect() } else { n.into_owned() }
+            });
+            if ui.button(name).clicked()
+                && let Some(f) = rfd::FileDialog::new().add_filter("LUT", &["cube"]).pick_file()
+            {
+                c.lut = Some(f);
+            }
+            if c.lut.is_some() && ui.button("Bỏ").clicked() {
+                c.lut = None;
+            }
+        });
+        ui.end_row();
+        slider32(ui, "Sáng", &mut c.color.exposure, -3.0..=3.0);
+        slider32(ui, "Tương phản", &mut c.color.contrast, 0.5..=2.0);
+        slider32(ui, "Đậm màu", &mut c.color.saturation, 0.0..=3.0);
+        slider32(ui, "Ấm / lạnh", &mut c.color.temperature, -1.0..=1.0);
+        slider32(ui, "Hồng / lục", &mut c.color.tint, -1.0..=1.0);
+        ui.label("");
+        if ui.small_button("Đặt lại màu").clicked() {
+            c.color = Color::default();
+        }
+        ui.end_row();
+    });
+    grid(ui, "Chuyển cảnh", |ui| {
+        if can_join {
+            ui.label("Vào clip");
+            ui.vertical(|ui| {
+                let now = c.transition.map(|t| t.kind);
+                let all = [(None, "Cắt thẳng"), (Some(TransitionKind::Dissolve), "Hoà tan"), (Some(TransitionKind::DipBlack), "Qua màu đen"), (Some(TransitionKind::Wipe), "Quét ngang"), (Some(TransitionKind::Slide), "Trượt")];
+                let shown = all.iter().find(|a| a.0 == now).unwrap().1;
+                egui::ComboBox::from_id_salt("transition").selected_text(shown).show_ui(ui, |ui| {
+                    for (kind, name) in all {
+                        if ui.selectable_label(kind == now, name).clicked() && kind != now {
+                            let duration = c.transition.map_or(0.5, |t| t.duration);
+                            c.transition = kind.map(|kind| Transition { kind, duration });
+                        }
+                    }
+                });
+            });
+            ui.end_row();
+            if let Some(t) = &mut c.transition {
+                seconds(ui, "Dài", &mut t.duration, 0.1..=5.0);
+            }
+        }
+        seconds(ui, "Sáng dần", &mut c.fade_in, 0.0..=10.0);
+        seconds(ui, "Tối dần", &mut c.fade_out, 0.0..=10.0);
+    });
+}
+
+fn overlay_panel(ui: &mut egui::Ui, o: &mut Overlay) {
+    grid(ui, "Lớp trên", |ui| {
+        seconds(ui, "Bắt đầu", &mut o.at, 0.0..=36000.0);
+        ui.label("Vị trí");
+        ui.vertical(|ui| {
+            for row in [
+                &[("Cả khung", [0.0, 0.0, 1.0, 1.0])][..],
+                &[("Góc trái trên", [0.04, 0.04, 0.3, 0.3]), ("Góc phải trên", [0.66, 0.04, 0.3, 0.3])],
+                &[("Góc trái dưới", [0.04, 0.66, 0.3, 0.3]), ("Góc phải dưới", [0.66, 0.66, 0.3, 0.3])],
+            ] {
+                ui.horizontal(|ui| {
+                    for (name, rect) in row {
+                        ui.selectable_value(&mut o.rect, *rect, *name);
+                    }
+                });
+            }
+        });
+        ui.end_row();
+    });
+}
+
+fn title_panel(ui: &mut egui::Ui, t: &mut Title) {
+    ui.strong("Chữ");
+    ui.add(egui::TextEdit::multiline(&mut t.text).desired_rows(3).desired_width(f32::INFINITY));
+    if t.text.trim().is_empty() {
+        t.text = " ".into();
+    }
+    grid(ui, "Kiểu chữ", |ui| {
+        ui.label("Vị trí");
+        egui::ComboBox::from_id_salt("place").selected_text(place_name(t.place)).show_ui(ui, |ui| {
+            for p in [Place::Top, Place::Center, Place::Bottom, Place::TopLeft, Place::TopRight, Place::BottomLeft, Place::BottomRight] {
+                ui.selectable_value(&mut t.place, p, place_name(p));
+            }
+        });
+        ui.end_row();
+        slider(ui, "Cỡ chữ", &mut t.size, 2.0..=40.0, "%");
+        ui.label("Màu");
+        let mut rgb = crate::text::parse_color(&t.color).unwrap_or([255; 3]);
+        if ui.color_edit_button_srgb(&mut rgb).changed() {
+            t.color = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
+        }
+        ui.end_row();
+        ui.label("Đậm");
+        ui.checkbox(&mut t.bold, "");
+        ui.end_row();
+        ui.label("Nền tối");
+        ui.checkbox(&mut t.background, "");
+        ui.end_row();
+    });
+    grid(ui, "Thời gian", |ui| {
+        seconds(ui, "Bắt đầu", &mut t.at, 0.0..=36000.0);
+        seconds(ui, "Dài", &mut t.duration, 0.1..=36000.0);
+        seconds(ui, "Hiện dần", &mut t.fade, 0.0..=5.0);
+    });
+}
+
+fn place_name(p: Place) -> &'static str {
+    match p {
+        Place::Top => "Trên",
+        Place::Center => "Giữa",
+        Place::Bottom => "Dưới",
+        Place::TopLeft => "Trên trái",
+        Place::TopRight => "Trên phải",
+        Place::BottomLeft => "Dưới trái",
+        Place::BottomRight => "Dưới phải",
+    }
+}
+
+fn music_panel(ui: &mut egui::Ui, m: &mut Music) {
+    grid(ui, "Nhạc", |ui| {
+        slider(ui, "Âm lượng", &mut m.volume_db, -40.0..=12.0, " dB");
+        slider(ui, "Hạ khi có tiếng", &mut m.duck_db, 0.0..=30.0, " dB");
+        seconds(ui, "Bắt đầu", &mut m.at, 0.0..=36000.0);
+        seconds(ui, "Từ giây trong nhạc", &mut m.start, 0.0..=36000.0);
+        seconds(ui, "To dần", &mut m.fade_in, 0.0..=20.0);
+        seconds(ui, "Nhỏ dần", &mut m.fade_out, 0.0..=20.0);
+        ui.label("Lặp lại");
+        ui.checkbox(&mut m.repeat, "");
+        ui.end_row();
+        ui.label("Đến hết video");
+        let mut whole = m.duration.is_none();
+        if ui.checkbox(&mut whole, "").clicked() {
+            m.duration = if whole { None } else { Some(10.0) };
+        }
+        ui.end_row();
+    });
+}
+
+fn style(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    // The built-in font lacks some Vietnamese letters; the one used for titles has them.
+    if let Some((data, index)) = Typesetter::shared().default_font() {
+        let mut fonts = egui::FontDefinitions::default();
+        let mut font = egui::FontData::from_owned(data);
+        font.index = index;
+        fonts.font_data.insert("system".into(), Arc::new(font));
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts.families.entry(family).or_default().insert(0, "system".into());
+        }
+        ctx.set_fonts(fonts);
+    }
+    ctx.global_style_mut(|s| {
+        s.spacing.item_spacing = vec2(8.0, 6.0);
+        s.spacing.button_padding = vec2(8.0, 4.0);
+        s.spacing.slider_width = 130.0;
+    });
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.collect(&ctx);
+        self.player.tick();
+        self.watch();
+        self.check_export();
+        self.keys(&ctx);
+
+        egui::Panel::top("bar").exact_size(44.0).show(ui, |ui| self.top_bar(ui));
+        if let Some((text, good, at)) = &self.message {
+            let (text, good, old) = (text.clone(), *good, at.elapsed() > Duration::from_secs(if *good { 6 } else { 20 }));
+            let mut close = old;
+            egui::Panel::bottom("message").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let c = if good { Color32::from_rgb(130, 220, 150) } else { Color32::from_rgb(255, 130, 110) };
+                    close |= ui.small_button("Đóng").clicked();
+                    ui.add(egui::Label::new(RichText::new(text).color(c)).truncate());
+                });
+            });
+            if close {
+                self.message = None;
+            }
+        }
+        egui::Panel::bottom("timeline").default_size(236.0).min_size(210.0).resizable(true).frame(egui::Frame::NONE).show(ui, |ui| self.timeline(ui));
+        egui::Panel::left("library").default_size(300.0).min_size(220.0).show(ui, |ui| self.library(ui));
+        egui::Panel::right("inspector").default_size(330.0).min_size(300.0).show(ui, |ui| self.inspector(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.monitor(ui));
+        self.dialogs(&ctx);
+        self.save_touched(&ctx);
+        // Often enough to notice edits made by the agent.
+        ctx.request_repaint_after(Duration::from_millis(if self.exporting.is_some() { 200 } else { 500 }));
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.save_now();
+        // Lets a running export remove its half-written files.
+        if let Some(e) = &self.exporting {
+            e.stop.store(true, Ordering::Relaxed);
+            let asked = Instant::now();
+            while e.result.lock().unwrap().is_none() && asked.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+pub fn run(projects: PathBuf, videos: PathBuf) -> Result<()> {
+    let start = |renderer| {
+        let options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default().with_title("ActionCut").with_inner_size([1360.0, 820.0]).with_min_inner_size([1000.0, 620.0]),
+            renderer,
+            ..Default::default()
+        };
+        let (projects, videos) = (projects.clone(), videos.clone());
+        eframe::run_native("ActionCut", options, Box::new(move |cc| Ok(Box::new(App::new(cc, projects, videos)))))
+    };
+    // Some graphics drivers handle only one of the two.
+    start(eframe::Renderer::Wgpu).or_else(|first| start(eframe::Renderer::Glow).map_err(|second| anyhow::anyhow!("{first}; {second}")))
+}

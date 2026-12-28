@@ -1,25 +1,37 @@
 [package]
 name = "actioncut"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Video editor engine in Rust that agents drive over MCP, tuned for DJI action camera footage"
+
+[features]
+default = ["gui"]
+gui = ["dep:eframe", "dep:cpal", "dep:rfd"]
+
+[[bin]]
+name = "actioncut-app"
+required-features = ["gui"]
 
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
 bytemuck = "1"
 cosmic-text = "0.19"
+cpal = { version = "0.18", optional = true }
 dirs = "6"
 dunce = "1"
 ebur128 = "0.1"
+eframe = { version = "0.38", optional = true, default-features = false, features = ["default_fonts", "glow", "wgpu", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 rayon = "1"
+rfd = { version = "0.18", optional = true }
 rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "base64", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
 
 [dev-dependencies]
+anyhow = "1"
 tempfile = "3"
 
 [profile.release]

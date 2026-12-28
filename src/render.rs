@@ -81,6 +81,9 @@ impl Decoder {
 }
 
 struct Source {
+    clip: Clip,
+    /// Size of the area the clip is drawn into.
+    room: (usize, usize),
     info: MediaInfo,
     file: PathBuf,
     dw: usize,
@@ -103,6 +106,7 @@ pub struct Renderer {
     pub h: usize,
     layout: Vec<Placed>,
     total: i64,
+    max_side: Option<u32>,
     proxies: bool,
     sources: HashMap<u32, Source>,
     text: Vec<Cached>,
@@ -124,7 +128,7 @@ impl Renderer {
         if total == 0 {
             bail!("the project has no clips yet");
         }
-        let mut setter = Typesetter::new();
+        let mut setter = Typesetter::shared();
         let mut text = Vec::new();
         let side = w.min(h) as f64;
         for t in &p.titles {
@@ -154,7 +158,35 @@ impl Renderer {
             let layer = setter.draw(&style, w as u32, h as u32);
             text.push(Cached { from: p.frames(c.start), to: p.frames(c.end), fade: 0, layer });
         }
-        Ok(Renderer { p, w, h, layout, total, proxies, sources: HashMap::new(), text })
+        Ok(Renderer { p, w, h, layout, total, max_side, proxies, sources: HashMap::new(), text })
+    }
+
+    /// Takes over a changed project. Files that are still read the same way stay open, so dragging a
+    /// slider does not start the decoder again.
+    pub fn update(&mut self, project: &Project) -> Result<()> {
+        let mut next = Renderer::new(project, self.max_side, self.proxies)?;
+        if (next.w, next.h, next.p.fps_num, next.p.fps_den) == (self.w, self.h, self.p.fps_num, self.p.fps_den) {
+            let clips: Vec<&Clip> = next.p.clips.iter().chain(next.p.overlays.iter().map(|o| &o.clip)).collect();
+            for (id, mut s) in self.sources.drain() {
+                let Some(new) = clips.iter().find(|c| c.id == id) else { continue };
+                let old = &s.clip;
+                let reading = |c: &Clip| (c.file.clone(), c.start, c.end, c.speed, c.fit, c.zoom.max(c.zoom_end));
+                if reading(old) != reading(new) {
+                    continue;
+                }
+                if (&old.lut, old.color) != (&new.lut, new.color) {
+                    s.grade = Grade::new(new.lut.as_deref(), &new.color)?.map(Arc::new);
+                }
+                s.clip = (*new).clone();
+                next.sources.insert(id, s);
+            }
+        }
+        *self = next;
+        Ok(())
+    }
+
+    pub fn is_same_shape(&self, p: &Project) -> bool {
+        p.name == self.p.name && (p.width, p.height) == (self.p.width, self.p.height)
     }
 
     pub fn total(&self) -> i64 {
@@ -162,7 +194,7 @@ impl Renderer {
     }
 
     fn prepare(&mut self, c: &Clip, rw: usize, rh: usize) -> Result<()> {
-        if self.sources.contains_key(&c.id) {
+        if self.sources.get(&c.id).is_some_and(|s| s.room == (rw, rh)) {
             return Ok(());
         }
         let info = media::probe(&c.file)?;
@@ -175,7 +207,7 @@ impl Renderer {
         let zoom_max = c.zoom.max(c.zoom_end);
         let (dw, dh) = (even(info.width as f64 * base * zoom_max), even(info.height as f64 * base * zoom_max));
         let grade = Grade::new(c.lut.as_deref(), &c.color)?.map(Arc::new);
-        self.sources.insert(c.id, Source { info, file, dw, dh, zoom_max, grade, decoder: None });
+        self.sources.insert(c.id, Source { clip: c.clone(), room: (rw, rh), info, file, dw, dh, zoom_max, grade, decoder: None });
         Ok(())
     }
 
@@ -430,13 +462,23 @@ fn hardware() -> Option<&'static [&'static str]> {
     })
 }
 
+/// A name in `dir` that neither a finished export nor one being written uses.
+pub fn unused_name(dir: &Path, stem: &str) -> PathBuf {
+    (1..)
+        .map(|n| dir.join(if n == 1 { format!("{stem}.mp4") } else { format!("{stem} {n}.mp4") }))
+        .find(|f| !f.exists() && !f.with_extension("sound.tmp").exists() && !f.with_extension("part.mp4").exists())
+        .unwrap()
+}
+
 /// Renders the whole project to `out`. Writes to a temporary name first, so `out` is only ever complete.
 pub fn export(p: &Project, e: &Export, out: &Path, done: &AtomicI64, stop: &AtomicBool) -> Result<String> {
     let mut r = Renderer::new(p, e.draft.then_some(540), e.draft)?;
-    let mix = audio::mix(p)?;
     let sound = out.with_extension("sound.tmp");
     let part = out.with_extension("part.mp4");
+    // Taken right away, so a second export started now picks another name.
+    std::fs::File::create(&sound)?;
     let result = (|| -> Result<String> {
+        let mix = audio::mix(p)?;
         std::fs::write(&sound, bytemuck::cast_slice(&mix.samples))?;
         let mut c = ff::ffmpeg()?;
         c.args(["-y", "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", &format!("{}x{}", r.w, r.h)]);

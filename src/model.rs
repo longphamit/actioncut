@@ -98,6 +98,31 @@ pub struct Clip {
     pub fade_out: f64,
 }
 
+impl Clip {
+    /// The whole file, unchanged. `duration` is the file's length.
+    pub fn new(id: u32, file: PathBuf, duration: f64) -> Self {
+        Clip {
+            id,
+            file,
+            start: 0.0,
+            end: duration,
+            speed: 1.0,
+            volume_db: 0.0,
+            mute: false,
+            fit: Fit::Fill,
+            focus_x: 0.5,
+            focus_y: 0.5,
+            zoom: 1.0,
+            zoom_end: 1.0,
+            lut: None,
+            color: Color::default(),
+            transition: None,
+            fade_in: 0.0,
+            fade_out: 0.0,
+        }
+    }
+}
+
 /// B-roll or picture-in-picture over the main track.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Overlay {
@@ -375,28 +400,71 @@ impl Store {
         write_json(&dir.join("project.json"), p)
     }
 
+    /// Loads the newest version, changes it and saves it. The window and the agent's server are separate
+    /// programs, so a lock file makes them take turns.
+    pub fn change<T>(&self, name: &str, f: impl FnOnce(&mut Project) -> Result<T>) -> Result<(Project, T)> {
+        let _turn = self.lock(name)?;
+        let mut p = self.load(name)?;
+        let note = f(&mut p)?;
+        self.save(&mut p)?;
+        Ok((p, note))
+    }
+
+    fn lock(&self, name: &str) -> Result<std::fs::File> {
+        let path = self.folder(name)?.join("history").join("lock");
+        let _ = std::fs::create_dir(path.parent().unwrap());
+        let file = std::fs::File::create(path).map_err(|_| anyhow!("there is no project {name:?}; existing: {:?}", self.list()))?;
+        file.lock()?;
+        Ok(file)
+    }
+
     /// Saves an edit and keeps the version before it for undo.
-    pub fn save(&self, p: &mut Project) -> Result<()> {
+    fn save(&self, p: &mut Project) -> Result<()> {
         let dir = self.folder(&p.name)?;
         let current = dir.join("project.json");
         let history = dir.join("history");
-        std::fs::create_dir_all(&history)?;
         std::fs::copy(&current, history.join(format!("{:08}.json", p.revision)))?;
-        let steps = steps(&history);
-        for old in steps.iter().take(steps.len().saturating_sub(HISTORY)) {
-            let _ = std::fs::remove_file(old);
+        let old = steps(&history);
+        for f in old.iter().take(old.len().saturating_sub(HISTORY)) {
+            let _ = std::fs::remove_file(f);
+        }
+        // A new edit starts a new future.
+        for f in steps(&dir.join("redo")) {
+            let _ = std::fs::remove_file(f);
         }
         p.revision += 1;
         write_json(&current, p)
     }
 
     pub fn undo(&self, name: &str) -> Result<Project> {
+        let _turn = self.lock(name)?;
+        let last = steps(&self.folder(name)?.join("history")).pop().ok_or_else(|| anyhow!("there is nothing to undo"))?;
+        self.step(name, &last, "redo")
+    }
+
+    pub fn redo(&self, name: &str) -> Result<Project> {
+        let _turn = self.lock(name)?;
+        let next = steps(&self.folder(name)?.join("redo")).into_iter().next().ok_or_else(|| anyhow!("there is nothing to redo"))?;
+        self.step(name, &next, "history")
+    }
+
+    /// Makes `file` the current version and puts the one it replaces into the other pile.
+    fn step(&self, name: &str, file: &Path, pile: &str) -> Result<Project> {
         let dir = self.folder(name)?;
-        let last = steps(&dir.join("history")).pop().ok_or_else(|| anyhow!("there is nothing to undo"))?;
-        let p: Project = serde_json::from_slice(&std::fs::read(&last)?)?;
-        write_json(&dir.join("project.json"), &p)?;
-        std::fs::remove_file(last)?;
+        let current = dir.join("project.json");
+        let p: Project = serde_json::from_slice(&std::fs::read(file)?)?;
+        let now = self.load(name)?;
+        std::fs::create_dir_all(dir.join(pile))?;
+        std::fs::copy(&current, dir.join(pile).join(format!("{:08}.json", now.revision)))?;
+        write_json(&current, &p)?;
+        std::fs::remove_file(file)?;
         Ok(p)
+    }
+
+    /// Whether undo and redo have somewhere to go.
+    pub fn can_step(&self, name: &str) -> (bool, bool) {
+        let has = |pile: &str| self.folder(name).is_ok_and(|d| !steps(&d.join(pile)).is_empty());
+        (has("history"), has("redo"))
     }
 }
 

@@ -78,8 +78,7 @@ fn split_plays_the_same_and_undo_restores() {
     p.next_id = 2;
     store.create(&p).unwrap();
     let before = p.clone();
-    p.split(0.7).unwrap();
-    store.save(&mut p).unwrap();
+    (p, _) = store.change("t", |p| p.split(0.7)).unwrap();
     assert_eq!((p.clips.len(), p.total_frames()), (2, 60));
     let (mut x, mut y) = (Renderer::new(&before, None, false).unwrap(), Renderer::new(&p, None, false).unwrap());
     for n in 0..60 {
@@ -88,6 +87,15 @@ fn split_plays_the_same_and_undo_restores() {
     assert_eq!(store.undo("t").unwrap(), before);
     assert_eq!(store.load("t").unwrap(), before);
     assert!(store.undo("t").is_err());
+    assert_eq!(store.redo("t").unwrap(), p);
+    assert!(store.redo("t").is_err());
+    // Undo, then a new edit: the undone version is gone.
+    store.undo("t").unwrap();
+    store.change("t", |p| Ok(p.clips[0].mute = true)).unwrap();
+    assert!(store.redo("t").is_err());
+    assert!(store.change("t", |_| anyhow::bail!("no") as anyhow::Result<()>).is_err());
+    assert_eq!(store.load("t").unwrap().revision, 1);
+    assert_eq!(store.undo("t").unwrap(), before);
 }
 
 #[test]
@@ -133,4 +141,25 @@ fn analysis_finds_cuts_and_the_busy_part() {
 fn srt_is_read_with_windows_line_ends() {
     let c = parse_srt("\u{feff}1\r\n00:00:01,500 --> 00:00:02,000\r\nXin chào\r\nbạn\r\n\r\n2\r\n01:00:00,000 --> 01:00:01,000\r\nHết\r\n").unwrap();
     assert_eq!((c.len(), c[0].start, c[0].text.as_str(), c[1].start), (2, 1.5, "Xin chào\nbạn", 3600.0));
+}
+
+#[test]
+fn an_updated_renderer_shows_what_a_new_one_would() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = counter(dir.path(), "a.mp4", 30, 3);
+    let mut p = project(vec![clip(1, &a, 0.0, 1.0, 1.0), clip(2, &a, 1.0, 2.0, 1.0)], 30);
+    let mut r = Renderer::new(&p, None, false).unwrap();
+    r.frame(10).unwrap();
+    let changes: [fn(&mut Project); 5] = [
+        |p| p.clips[0].color.exposure = 1.0,
+        |p| p.clips[0].start = 0.2,
+        |p| p.clips[0].zoom = 1.5,
+        |p| p.clips.swap(0, 1),
+        |p| p.clips[0].color = Color::default(),
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        change(&mut p);
+        r.update(&p).unwrap();
+        assert!(r.frame(10).unwrap() == Renderer::new(&p, None, false).unwrap().frame(10).unwrap(), "change {i}");
+    }
 }

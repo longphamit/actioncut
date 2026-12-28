@@ -17,7 +17,6 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("mcp") => {
-            let videos = dirs::video_dir().or_else(|| dirs::home_dir().map(|h| h.join("Videos")));
             let (mut projects, mut roots) = (None, Vec::<PathBuf>::new());
             let mut rest = args[1..].iter();
             while let Some(a) = rest.next() {
@@ -28,12 +27,11 @@ fn main() -> Result<()> {
                     a => roots.push(a.into()),
                 }
             }
+            let (videos, own) = setup::default_folders()?;
             if roots.is_empty() {
-                roots.extend(videos.clone());
+                roots.push(videos);
             }
-            let Some(projects) = projects.or_else(|| videos.map(|v| v.join("ActionCut"))) else {
-                bail!("no home folder was found; give --projects DIR");
-            };
+            let projects = projects.unwrap_or(own);
             mcp::serve(projects, roots)
         }
         Some("selftest") => pause(&args, setup::selftest()),

@@ -1,4 +1,7 @@
+#[cfg(feature = "gui")]
+pub mod app;
 pub mod audio;
+pub mod edit;
 pub mod ff;
 pub mod grade;
 pub mod look;

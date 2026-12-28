@@ -54,6 +54,17 @@ FFmpeg chỉ giải mã và nén. Phần còn lại là Rust trong `src/`:
 
 Chạy test: `cargo test`.
 
+## Cửa sổ kéo thả
+
+Mở ActionCut từ Desktop hoặc menu Start. Cửa sổ và Claude dùng chung project trong `Videos/ActionCut`, bên nào sửa thì bên kia thấy.
+
+- Kéo video từ thư viện xuống hàng Video chính, lên hàng Lớp trên, hoặc kéo nhạc xuống hàng Nhạc. Nhấp đúp để thêm vào cuối.
+- Kéo hai mép để cắt, kéo thân để đổi chỗ. Ctrl + lăn chuột để phóng to timeline.
+- Phím: Space phát/dừng, S tách, Delete xoá, Ctrl+Z hoàn tác, Ctrl+Y làm lại, mũi tên trái/phải đi từng khung hình.
+- Video xuất ra nằm trong `Videos/ActionCut/<project>/exports`.
+
+Trên Mac, build cửa sổ ngay trên máy Mac bằng `cargo build --release`; máy build Linux chỉ tạo được bản dòng lệnh (`--no-default-features`).
+
 ## Chưa có
 
-Giao diện cửa sổ để tự kéo thả, chống rung (hãy bật RockSteady trong máy quay), tự tạo phụ đề từ giọng nói, xuất HDR.
+Chống rung (hãy bật RockSteady trong máy quay), tự tạo phụ đề từ giọng nói, xuất HDR.
