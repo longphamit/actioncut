@@ -1,1 +1,5 @@
 target/
+# Built installers and older copies kept beside the source
+*.exe
+*.mcpb
+replaced-*/

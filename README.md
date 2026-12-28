@@ -1,5 +1,7 @@
 # ActionCut
 
+Muốn tham gia xây dựng, đọc [AGENTS.md](AGENTS.md).
+
 Phần mềm edit video viết bằng Rust, để agent (Claude, Codex, Gemini...) điều khiển qua MCP. Làm riêng cho footage DJI Osmo Action 5 Pro. Chạy trên máy của bạn, video không rời khỏi máy, file gốc không bao giờ bị sửa.
 
 ## Cài đặt

@@ -1,0 +1,106 @@
+# ActionCut: bản mô tả cho người và agent cùng xây dựng
+
+Đọc file này trước khi sửa code. Cách dùng phần mềm nằm ở `README.md`.
+
+## Mục tiêu
+
+Phần mềm edit video hậu kỳ cho footage DJI Osmo Action 5 Pro, chạy ngay trên máy Windows và MacBook. Hai cách điều khiển ngang hàng nhau:
+
+1. **Agent** (Claude, Codex, Gemini...) edit qua MCP: `actioncut mcp`.
+2. **Người** kéo thả trong cửa sổ: `actioncut-app`.
+
+Cả hai sửa cùng một project. Tính năng mới nên dùng được từ cả hai phía.
+
+## Quy tắc của chủ dự án
+
+- Tự viết bằng Rust. Phần mềm nguồn mở (FilmCraft, Shotcut, MLT...) chỉ để đọc tham khảo, không chép code. Nếu làm theo thuật toán của ai, ghi vào `NOTICE`.
+- FFmpeg chỉ giải mã và nén. Timeline, ghép hình, màu, LUT, chữ và trộn tiếng là code của mình. FFmpeg được gọi như chương trình riêng, không liên kết vào.
+- Chạy trên máy người dùng, không gửi video đi đâu. Không bao giờ ghi vào file gốc.
+- Người dùng Windows nhận một file `.exe` cài đặt, không phải cài tay từng phần.
+- Chữ trong cửa sổ, bộ cài và README là tiếng Việt. Comment trong code và mô tả công cụ MCP là tiếng Anh.
+
+## Build và test
+
+Cần [Rust](https://rustup.rs) bản mới (edition 2024) và FFmpeg có `ffmpeg`, `ffprobe`. ActionCut tìm FFmpeg theo thứ tự: biến `ACTIONCUT_FFMPEG_DIR`, thư mục của file exe, `PATH`, rồi vài chỗ cài quen thuộc.
+
+```powershell
+# Windows: dùng luôn FFmpeg của bản ActionCut đã cài
+$env:ACTIONCUT_FFMPEG_DIR = "$env:LOCALAPPDATA\Programs\ActionCut"
+cargo test
+cargo run --bin actioncut-app                             # cửa sổ
+cargo run --bin actioncut-app -- D:\video-thu D:\project-thu   # cửa sổ với thư mục thử
+cargo run --bin actioncut -- selftest                     # làm và xuất một video nhỏ
+```
+
+- Trên Windows, Rust cần Visual Studio Build Tools (C++) hoặc toolchain `x86_64-pc-windows-gnu`.
+- Trên Linux, cửa sổ cần thêm `libasound2-dev`.
+- Chỉ build phần dòng lệnh và MCP: thêm `--no-default-features`.
+- Test tự tạo video mẫu bằng FFmpeg, không cần footage thật.
+
+**Bộ cài Windows:** cài NSIS, gom `actioncut.exe`, `actioncut-app.exe` (bản `--release`), `ffmpeg.exe`, `ffprobe.exe`, `NOTICE`, `README.md`, `FFMPEG.txt` vào một thư mục, rồi chạy:
+`makensis -DBIN=<thư mục đó> -DOUT=<ActionCut-Setup.exe> packaging/installer.nsi`.
+`FFMPEG.txt` ghi phiên bản, giấy phép GPL và nơi lấy mã nguồn FFmpeg; phải đi kèm khi phát hành. Khi tăng phiên bản, sửa ở `Cargo.toml`, `packaging/installer.nsi` và `packaging/manifest.json`.
+
+## Kiến trúc
+
+```
+agent --MCP--> mcp.rs ----+
+                          +--> model.rs (project.json) --> render.rs + audio.rs --> FFmpeg --> MP4
+người --> app/, edit.rs --+
+```
+
+| File | Việc |
+|---|---|
+| `src/model.rs` | Kiểu dữ liệu project, xếp timeline (`layout`), lưu, khoá file, undo/redo (`Store`), đọc SRT |
+| `src/render.rs` | Giải mã, khung hình, chuyển cảnh, lớp trên, chữ, xuất MP4 (`Renderer`, `export`) |
+| `src/audio.rs` | Trộn tiếng 48 kHz, hạ nhạc khi có tiếng, limiter, chuẩn âm lượng |
+| `src/grade.rs` | LUT 3D `.cube` và chỉnh màu trên RGB 16-bit |
+| `src/text.rs` | Vẽ chữ |
+| `src/look.rs` | Ảnh tổng hợp và phân tích clip cho agent xem, ảnh thu nhỏ |
+| `src/media.rs`, `src/ff.rs` | Đọc thông tin file, tìm proxy `.LRF`; tìm và chạy FFmpeg |
+| `src/mcp.rs` | 21 công cụ MCP |
+| `src/setup.rs`, `src/main.rs` | Tự kiểm tra, đăng ký với ứng dụng Claude, dòng lệnh |
+| `src/edit.rs` | Thao tác tay trên timeline, tách khỏi phần vẽ để test được |
+| `src/app/` | Cửa sổ (egui): `mod.rs` khung và bảng chỉnh, `timeline.rs`, `player.rs` phát hình và tiếng, `loader.rs` việc chậm chạy nền |
+| `src/bin/actioncut-app.rs` | Mở cửa sổ, đổi hệ đồ hoạ khi driver lỗi |
+| `tests/pipeline.rs` | Test từ đầu đến cuối với file thật do FFmpeg tạo |
+
+## Những điều phải giữ
+
+- **Chỉ ghi project qua `Store::change`.** Nó khoá file, tăng `revision` và tạo một bước undo. Nếu hàm bên trong báo lỗi thì không có gì được ghi. Ghi thẳng vào `project.json` sẽ làm mất thay đổi của phía kia.
+- Thời gian trong API và file là giây. Khi dựng thì đổi sang số khung hình nguyên qua `Project::frames`; đừng cộng dồn giây lẻ.
+- Chuyển cảnh làm hai clip chồng lên nhau, nên timeline ngắn lại đúng bằng độ dài chuyển cảnh.
+- Trường mới trong project phải có `#[serde(default)]` để project cũ vẫn mở được.
+- Xem thử và bản nháp dùng `.LRF`; bản cuối luôn dùng file gốc.
+- Hình xử lý ở 16-bit để giữ footage 10-bit. Đừng hạ xuống 8-bit giữa chừng.
+- MCP chỉ đọc file trong các thư mục được phép. Đường dẫn mới từ agent phải đi qua phần kiểm tra có sẵn trong `mcp.rs`.
+- `actioncut mcp` dùng stdout cho giao thức. Không `println!` trong phần đó.
+- Trong cửa sổ, việc chậm (đọc file, FFmpeg) chạy ở luồng khác. Kéo chuột chỉ sửa bản đang hiện, thả chuột mới lưu một bước.
+- Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
+- Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
+
+## Trạng thái (28/12/2026, bản 0.2.1)
+
+Đã chạy trên Windows 10 của người dùng: tự kiểm tra 3/3 (bản 0.1.0), cửa sổ 0.2.1 mở và đóng được.
+
+Mới thử trên Linux với video giả lập: kéo thả, cắt, tách, undo, phát, xuất video từ cửa sổ.
+
+Chưa thử: tiếng phát ra loa, footage thật từ Action 5 Pro, xuất bằng card đồ hoạ, mọi thứ trên Mac.
+
+## Việc còn lại
+
+1. Thử kéo thả, phát tiếng và xuất video trên Windows, rồi sửa lỗi gặp phải.
+2. Build và chạy cửa sổ trên MacBook, làm bộ cài `.dmg`.
+3. Tự tạo phụ đề từ giọng nói, chạy trên máy.
+4. Chống rung cho cảnh quay không bật RockSteady.
+5. Hiện sóng âm trên timeline.
+6. Xuất HDR.
+7. Chọn giấy phép cho code của ActionCut (chủ dự án quyết định).
+
+## Khi nhiều agent cùng làm
+
+- Mỗi việc một nhánh git riêng (`git switch -c <tên-việc>`). Nếu chạy cùng lúc, mỗi agent dùng một `git worktree` riêng. Không sửa thẳng trên `main`.
+- Xem `git log` và `git status` trước khi bắt đầu. Không xoá hay ghi đè thay đổi chưa commit của người khác.
+- Sửa ít nhất có thể. Đừng chạy `cargo fmt` cho cả dự án, vì nó đổi hàng loạt dòng không liên quan.
+- Trước khi gộp: `cargo test` phải qua, và lỗi vừa sửa nên có test. Thay đổi giao diện thì mở cửa sổ lên xem.
+- Xong việc thì cập nhật phần Trạng thái và Việc còn lại ở trên. Ghi rõ điều gì đã thử thật, điều gì chưa.
