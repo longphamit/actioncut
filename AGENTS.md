@@ -87,7 +87,7 @@ người --> app/, edit.rs --+
 - Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
 
-## Trạng thái (28/12/2026, bản 0.2.1)
+## Trạng thái (28/12/2026, bản 0.3.0)
 
 Nhánh dashboard: đã thêm trang dự án, xoá mềm và chọn tỷ lệ theo video đầu tiên / 16:9 / 9:16; đã chạy test phần lõi và pipeline FFmpeg trên Windows. Chưa thử footage Action 4 thật hay thao tác đầy đủ trên cửa sổ mới.
 
@@ -96,6 +96,8 @@ Nhánh bộ lọc: thêm bộ lọc màu có cường độ riêng, chỉnh clip
 Hộp xuất đã tách rõ chất lượng, độ phân giải và kiểu nén để tránh hiểu nhầm; thay đổi giao diện này chưa được mở thử.
 
 Công cụ hình ảnh và nhật ký agent: đo, so sánh, cân trắng, vùng sáng/tối, đường cong, giảm nhiễu, làm nét, đọc video. Trên Windows của người dùng: `cargo test` qua 32/32; 9 lệnh MCP chạy đúng với video giả lập; cửa sổ bản release mở bằng DirectX 12 và chạy ổn hơn 20 giây. Chưa nhìn và bấm thử các nút mới trong cửa sổ, chưa thử trên footage thật.
+
+Bộ cài 0.3.0 được đóng gói theo yêu cầu chủ dự án mà không chạy lại test hay tự kiểm tra. Code giống bản đã qua 32/32 test, chỉ đổi số phiên bản. NSIS 3.13 để đóng gói nằm ở `%USERPROFILE%\actioncut-tools\nsis`.
 
 Đã chạy trên Windows 10 của người dùng: tự kiểm tra 3/3 (bản 0.1.0), cửa sổ 0.2.1 mở và đóng được.
 
