@@ -35,12 +35,12 @@ Tự build (cần [Rust](https://rustup.rs)): `cargo install --path . --locked`.
 
 | Việc | Công cụ |
 |---|---|
-| Xem footage | `list_media`, `view_media`, `analyze_media` |
-| Dựng | `list_projects`, `create_project`, `get_project`, `set_project_size`, `delete_project`, `add_clips`, `edit_clips`, `move_clip`, `split_clip`, `remove_items`, `undo`, `redo` |
+| Xem footage | `list_media`, `view_media`, `analyze_media`, `read_video`, `measure` |
+| Dựng | `list_projects`, `create_project`, `get_project`, `set_project_size`, `delete_project`, `add_clips`, `edit_clips`, `white_balance`, `move_clip`, `split_clip`, `remove_items`, `undo`, `redo` |
 | Thêm lớp | `add_overlay` (B-roll, hình trong hình), `add_titles`, `set_subtitles`, `add_music` |
-| Kiểm tra và xuất | `preview`, `render`, `render_status`, `cancel_render`, `status` |
+| Kiểm tra và xuất | `preview`, `compare`, `render`, `render_status`, `cancel_render`, `status` |
 
-`edit_clips` chỉnh được: cắt đầu đuôi, tốc độ, zoom, khung dọc/ngang, LUT, màu, bộ lọc `look` và `look_strength` (0–1), âm lượng, chuyển cảnh, fade. Các bộ lọc có `cinematic`, `warm`, `cool`, `vintage`, `vibrant`, `black_white`, hoặc `none` để bỏ bộ lọc. `render` nhận thêm `resolution` (720, 1080, 1440, 2160) cho bản cuối.
+`edit_clips` chỉnh được: cắt đầu đuôi, tốc độ, zoom, khung dọc/ngang, LUT, màu, vùng sáng, vùng tối, đường cong, giảm nhiễu, làm nét, bộ lọc `look` và `look_strength` (0–1), âm lượng, chuyển cảnh, fade. Các bộ lọc có `cinematic`, `warm`, `cool`, `vintage`, `vibrant`, `black_white`, hoặc `none` để bỏ bộ lọc. `render` nhận thêm `resolution` (720, 1080, 1440, 2160) cho bản cuối.
 
 ## Cách hoạt động
 
@@ -49,10 +49,13 @@ FFmpeg chỉ giải mã và nén. Phần còn lại là Rust trong `src/`:
 - `model.rs`: timeline, undo, file project JSON
 - `render.rs`: ghép hình 16-bit, chuyển cảnh, zoom, xuất file
 - `grade.rs`: LUT 3D và chỉnh màu
+- `detail.rs`: giảm nhiễu, làm nét
+- `measure.rs`: đo màu, độ nét, nhiễu
 - `text.rs`: tiêu đề, phụ đề
 - `audio.rs`: trộn tiếng, hạ nhạc khi có tiếng nói, chuẩn âm lượng -14 LUFS
 - `look.rs`: ảnh xem thử và phân tích footage
 - `mcp.rs`: các công cụ MCP
+- `activity.rs`: nhật ký việc agent làm
 
 Chạy test: `cargo test`.
 
@@ -68,6 +71,8 @@ Mở ActionCut từ Desktop hoặc menu Start để vào trang danh sách dự �
 - Kéo hai mép để cắt, kéo thân để đổi chỗ. Ctrl + lăn chuột để phóng to timeline.
 - Khi chưa chọn mục nào, bảng bên phải chỉnh clip tại vị trí phát; chọn bộ lọc Điện ảnh, Nắng ấm, Tông lạnh, Hoài cổ, Rực rỡ hoặc Đen trắng và điều chỉnh cường độ. LUT và các thanh chỉnh tay vẫn được giữ. Footage D-Log M cần LUT chuyển phù hợp trước khi áp bộ lọc.
 - Khi xuất bản đầy đủ, chọn kích thước project hoặc 720p, 1080p, 1440p, 4K; tỷ lệ ngang/dọc được giữ nguyên. 1080p và H.264 là lựa chọn phổ biến cho YouTube. Phóng lớn video gốc độ phân giải thấp không tự tạo thêm chi tiết.
+- Tab "Hoạt động của agent" cạnh Thư viện ghi từng việc agent làm. Bấm vào một dòng để xem trước và sau; "Hoàn tác bước này" bỏ bước mới nhất.
+- "So với gốc" đặt hình chưa chỉnh cạnh bản hiện tại, kéo vạch giữa để so. "Cân trắng" có hai cách: Tự động, hoặc Chọn điểm trắng rồi bấm vào một chỗ đáng lẽ phải trắng hay xám trên hình.
 - Phím: Space phát/dừng, S tách, Delete xoá, Ctrl+Z hoàn tác, Ctrl+Y làm lại, mũi tên trái/phải đi từng khung hình.
 - Video xuất ra nằm trong `Videos/ActionCut/<project>/exports`.
 

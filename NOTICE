@@ -5,6 +5,11 @@ ActionCut contains no code copied from another video editor. Projects read while
   Shotcut              GPL-3.0             how DJI LRF files are used as proxies (from its documentation)
   PySceneDetect        BSD-3-Clause        the cut test in src/look.rs follows its ContentDetector
 
+Published methods, written anew with no code copied:
+
+  Tone curves in src/grade.rs use the monotone cubic interpolation of F. N. Fritsch and R. E. Carlson (1980).
+  The noise estimate in src/measure.rs uses the operator of J. Immerkaer (1996).
+
 Color-look interface and broad warm, cool, vintage and cinematic styles were informed by public descriptions from VSCO and CapCut. ActionCut's preset names, parameters and implementation are original; they do not reproduce either product's formulas.
 
 PySceneDetect: Copyright (C) 2014, Brandon Castellano. BSD 3-Clause License:

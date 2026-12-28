@@ -56,13 +56,18 @@ người --> app/, edit.rs --+
 | `src/render.rs` | Giải mã, khung hình, chuyển cảnh, lớp trên, chữ, xuất MP4 (`Renderer`, `export`) |
 | `src/audio.rs` | Trộn tiếng 48 kHz, hạ nhạc khi có tiếng, limiter, chuẩn âm lượng |
 | `src/grade.rs` | LUT 3D `.cube` và chỉnh màu trên RGB 16-bit |
+| `src/detail.rs` | Giảm nhiễu, làm nét |
+| `src/measure.rs` | Đo màu, độ sáng, độ nét, nhiễu; ước lượng cân bằng trắng |
 | `src/text.rs` | Vẽ chữ |
 | `src/look.rs` | Ảnh tổng hợp và phân tích clip cho agent xem, ảnh thu nhỏ |
 | `src/media.rs`, `src/ff.rs` | Đọc thông tin file, tìm proxy `.LRF`; tìm và chạy FFmpeg |
-| `src/mcp.rs` | Các công cụ MCP |
+| `src/mcp.rs` | 28 công cụ MCP |
+| `src/activity.rs` | Nhật ký việc agent làm (`activity.jsonl` cạnh các project) để cửa sổ hiện ra |
 | `src/setup.rs`, `src/main.rs` | Tự kiểm tra, đăng ký với ứng dụng Claude, dòng lệnh |
 | `src/edit.rs` | Thao tác tay trên timeline, tách khỏi phần vẽ để test được |
 | `src/app/` | Cửa sổ (egui): `mod.rs` khung và bảng chỉnh, `timeline.rs`, `player.rs` phát hình và tiếng, `loader.rs` việc chậm chạy nền |
+| `src/app/picture.rs` | Cân trắng, độ nét, đường cong, so trước và sau trên hình |
+| `src/app/activity.rs` | Tab "Hoạt động của agent" |
 | `src/bin/actioncut-app.rs` | Mở cửa sổ, đổi hệ đồ hoạ khi driver lỗi |
 | `tests/pipeline.rs` | Test từ đầu đến cuối với file thật do FFmpeg tạo |
 
@@ -74,6 +79,8 @@ người --> app/, edit.rs --+
 - Trường mới trong project phải có `#[serde(default)]` để project cũ vẫn mở được.
 - Xem thử và bản nháp dùng `.LRF`; bản cuối luôn dùng file gốc.
 - Hình xử lý ở 16-bit để giữ footage 10-bit. Đừng hạ xuống 8-bit giữa chừng.
+- Các bước hình chạy theo thứ tự: giảm nhiễu, LUT, sáng/cân trắng/tương phản, vùng sáng/tối, đậm màu, đường cong, làm nét.
+- Trường mới của clip mà làm đổi hình thì phải thêm vào `Clip::uncorrect` và vào chỗ so sánh trong `Renderer::update`.
 - MCP chỉ đọc file trong các thư mục được phép. Đường dẫn mới từ agent phải đi qua phần kiểm tra có sẵn trong `mcp.rs`.
 - `actioncut mcp` dùng stdout cho giao thức. Không `println!` trong phần đó.
 - Trong cửa sổ, việc chậm (đọc file, FFmpeg) chạy ở luồng khác. Kéo chuột chỉ sửa bản đang hiện, thả chuột mới lưu một bước.
@@ -88,6 +95,8 @@ Nhánh bộ lọc: thêm bộ lọc màu có cường độ riêng, chỉnh clip
 
 Hộp xuất đã tách rõ chất lượng, độ phân giải và kiểu nén để tránh hiểu nhầm; thay đổi giao diện này chưa được mở thử.
 
+Công cụ hình ảnh và nhật ký agent: đo, so sánh, cân trắng, vùng sáng/tối, đường cong, giảm nhiễu, làm nét, đọc video. Trên Windows của người dùng: `cargo test` qua 32/32; 9 lệnh MCP chạy đúng với video giả lập; cửa sổ bản release mở bằng DirectX 12 và chạy ổn hơn 20 giây. Chưa nhìn và bấm thử các nút mới trong cửa sổ, chưa thử trên footage thật.
+
 Đã chạy trên Windows 10 của người dùng: tự kiểm tra 3/3 (bản 0.1.0), cửa sổ 0.2.1 mở và đóng được.
 
 Mới thử trên Linux với video giả lập: kéo thả, cắt, tách, undo, phát, xuất video từ cửa sổ.
@@ -96,17 +105,18 @@ Chưa thử: tiếng phát ra loa, footage thật từ Action 5 Pro, xuất bằ
 
 ## Việc còn lại
 
-1. Thử kéo thả, phát tiếng và xuất video trên Windows, rồi sửa lỗi gặp phải.
-2. Build và chạy cửa sổ trên MacBook, làm bộ cài `.dmg`.
-3. Tự tạo phụ đề từ giọng nói, chạy trên máy.
-4. Chống rung cho cảnh quay không bật RockSteady.
-5. Hiện sóng âm trên timeline.
-6. Xuất HDR.
-7. Chọn giấy phép cho code của ActionCut (chủ dự án quyết định).
+1. Xem và bấm thử bảng hoạt động của agent, so trước/sau, cân trắng, đường cong ở 1366x768; thử cân trắng trên footage thật.
+2. Thử kéo thả, phát tiếng và xuất video trên Windows, rồi sửa lỗi gặp phải.
+3. Build và chạy cửa sổ trên MacBook, làm bộ cài `.dmg`.
+4. Tự tạo phụ đề từ giọng nói, chạy trên máy.
+5. Chống rung cho cảnh quay không bật RockSteady.
+6. Hiện sóng âm trên timeline.
+7. Xuất HDR.
+8. Chọn giấy phép cho code của ActionCut (chủ dự án quyết định).
 
 ## Khi nhiều agent cùng làm
 
-- Mỗi việc một nhánh git riêng (`git switch -c <tên-việc>`). Nếu chạy cùng lúc, mỗi agent dùng một `git worktree` riêng. Không sửa thẳng trên `main`.
+- Theo ý chủ dự án, Claude và ChatGPT làm chung một nhánh, ngay trên máy này (hiện là `codex/export-ui`). Commit phần của mình trước khi giao lại cho bên kia. Không sửa thẳng trên `main`.
 - Xem `git log` và `git status` trước khi bắt đầu. Không xoá hay ghi đè thay đổi chưa commit của người khác.
 - Sửa ít nhất có thể. Đừng chạy `cargo fmt` cho cả dự án, vì nó đổi hàng loạt dòng không liên quan.
 - Trước khi gộp: `cargo test` phải qua, và lỗi vừa sửa nên có test. Thay đổi giao diện thì mở cửa sổ lên xem.
