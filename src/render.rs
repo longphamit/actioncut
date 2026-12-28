@@ -1,6 +1,7 @@
 //! Turning a project into pictures: decoding, framing, transitions, overlays, text and the export.
 
 use crate::audio;
+use crate::detail;
 use crate::ff;
 use crate::grade::Grade;
 use crate::media::{self, MediaInfo};
@@ -10,6 +11,7 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::Arc;
@@ -174,8 +176,8 @@ impl Renderer {
                 if reading(old) != reading(new) {
                     continue;
                 }
-                if (&old.lut, old.color) != (&new.lut, new.color) {
-                    s.grade = Grade::new(new.lut.as_deref(), &new.color)?.map(Arc::new);
+                if (&old.lut, old.color, &old.curves) != (&new.lut, new.color, &new.curves) {
+                    s.grade = Grade::new(new)?.map(Arc::new);
                 }
                 s.clip = (*new).clone();
                 next.sources.insert(id, s);
@@ -206,7 +208,7 @@ impl Renderer {
         let base = if c.fit == Fit::Fill { sx.max(sy) } else { sx.min(sy) };
         let zoom_max = c.zoom.max(c.zoom_end);
         let (dw, dh) = (even(info.width as f64 * base * zoom_max), even(info.height as f64 * base * zoom_max));
-        let grade = Grade::new(c.lut.as_deref(), &c.color)?.map(Arc::new);
+        let grade = Grade::new(c)?.map(Arc::new);
         self.sources.insert(c.id, Source { clip: c.clone(), room: (rw, rh), info, file, dw, dh, zoom_max, grade, decoder: None });
         Ok(())
     }
@@ -231,9 +233,12 @@ impl Renderer {
             blurred_fill(src, s.dw, s.dh, &mut out, rw, rh);
         }
         place(src, s.dw, s.dh, &mut out, rw, rh, step, c.focus_x, c.focus_y);
+        let scale = (s.dw as f64 / s.info.width as f64 / step) as f32;
+        detail::denoise(&mut out, rw, rh, c.denoise as f32, scale);
         if let Some(g) = &s.grade {
             g.apply(&mut out);
         }
+        detail::sharpen(&mut out, rw, rh, c.sharpen as f32, scale);
         Ok(out)
     }
 
@@ -472,14 +477,21 @@ pub fn unused_name(dir: &Path, stem: &str) -> PathBuf {
 
 /// Renders the whole project to `out`. Writes to a temporary name first, so `out` is only ever complete.
 pub fn export(p: &Project, e: &Export, out: &Path, done: &AtomicI64, stop: &AtomicBool) -> Result<String> {
-    let mut r = Renderer::new(p, e.draft.then_some(540), e.draft)?;
+    export_part(p, e, 0..p.total_frames(), e.draft.then_some(540), out, done, stop)
+}
+
+/// Some frames of the project. `max_side` limits the shorter side.
+pub fn export_part(p: &Project, e: &Export, frames: Range<i64>, max_side: Option<u32>, out: &Path, done: &AtomicI64, stop: &AtomicBool) -> Result<String> {
+    let mut r = Renderer::new(p, max_side, e.draft)?;
     let sound = out.with_extension("sound.tmp");
     let part = out.with_extension("part.mp4");
     // Taken right away, so a second export started now picks another name.
     std::fs::File::create(&sound)?;
     let result = (|| -> Result<String> {
         let mix = audio::mix(p)?;
-        std::fs::write(&sound, bytemuck::cast_slice(&mix.samples))?;
+        let at = |n: i64| ((p.seconds(n) * audio::RATE as f64).round() as usize * 2).min(mix.samples.len());
+        let end = if frames.end == r.total() { mix.samples.len() } else { at(frames.end) };
+        std::fs::write(&sound, bytemuck::cast_slice(&mix.samples[at(frames.start)..end]))?;
         let mut c = ff::ffmpeg()?;
         c.args(["-y", "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", &format!("{}x{}", r.w, r.h)]);
         c.args(["-r", &format!("{}/{}", p.fps_num, p.fps_den), "-i", "pipe:0"]);
@@ -513,7 +525,7 @@ pub fn export(p: &Project, e: &Export, out: &Path, done: &AtomicI64, stop: &Atom
             Ok(())
         });
         let mut failed = None;
-        for n in 0..r.total() {
+        for n in frames.clone() {
             if stop.load(Ordering::Relaxed) {
                 failed = Some(anyhow::anyhow!("cancelled"));
                 break;
@@ -523,7 +535,7 @@ pub fn export(p: &Project, e: &Export, out: &Path, done: &AtomicI64, stop: &Atom
                     if send.send(f).is_err() {
                         break; // the encoder stopped; its own message follows
                     }
-                    done.store(n + 1, Ordering::Relaxed);
+                    done.store(n + 1 - frames.start, Ordering::Relaxed);
                 }
                 Err(e) => {
                     failed = Some(e);
@@ -545,8 +557,8 @@ pub fn export(p: &Project, e: &Export, out: &Path, done: &AtomicI64, stop: &Atom
         }
         std::fs::rename(&part, out)?;
         Ok(match mix.lufs {
-            Some(l) => format!("{}x{}, {:.2}s, {l:.1} LUFS", r.w, r.h, p.seconds(r.total())),
-            None => format!("{}x{}, {:.2}s, silent", r.w, r.h, p.seconds(r.total())),
+            Some(l) => format!("{}x{}, {:.2}s, {l:.1} LUFS", r.w, r.h, p.seconds(frames.end - frames.start)),
+            None => format!("{}x{}, {:.2}s, silent", r.w, r.h, p.seconds(frames.end - frames.start)),
         })
     })();
     let _ = std::fs::remove_file(&sound);

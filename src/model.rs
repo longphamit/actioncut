@@ -47,11 +47,26 @@ pub struct Color {
     pub temperature: f32,
     /// -1 (greener) to 1 (more magenta).
     pub tint: f32,
+    /// -1 (darker, brings back bright sky and clouds) to 1. Shadows stay.
+    pub highlights: f32,
+    /// -1 (deeper) to 1 (lifts dark areas). Highlights stay.
+    pub shadows: f32,
+}
+
+/// Tone curves through points of [input, output], both 0 to 1. An empty list changes nothing.
+/// Unless given, the ends stay at black and white.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Curves {
+    pub all: Vec<[f32; 2]>,
+    pub red: Vec<[f32; 2]>,
+    pub green: Vec<[f32; 2]>,
+    pub blue: Vec<[f32; 2]>,
 }
 
 impl Default for Color {
     fn default() -> Self {
-        Color { exposure: 0.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0 }
+        Color { exposure: 0.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0, highlights: 0.0, shadows: 0.0 }
     }
 }
 
@@ -91,6 +106,14 @@ pub struct Clip {
     #[serde(default)]
     pub color: Color,
     #[serde(default)]
+    pub curves: Curves,
+    /// 0 to 1.
+    #[serde(default)]
+    pub denoise: f64,
+    /// 0 to 2.
+    #[serde(default)]
+    pub sharpen: f64,
+    #[serde(default)]
     pub transition: Option<Transition>,
     #[serde(default)]
     pub fade_in: f64,
@@ -116,10 +139,19 @@ impl Clip {
             zoom_end: 1.0,
             lut: None,
             color: Color::default(),
+            curves: Curves::default(),
+            denoise: 0.0,
+            sharpen: 0.0,
             transition: None,
             fade_in: 0.0,
             fade_out: 0.0,
         }
+    }
+
+    /// Takes away everything that changes color or detail.
+    pub fn uncorrect(&mut self) {
+        let plain = Clip::new(self.id, PathBuf::new(), 0.0);
+        (self.lut, self.color, self.curves, self.denoise, self.sharpen) = (None, plain.color, plain.curves, plain.denoise, plain.sharpen);
     }
 }
 
@@ -291,6 +323,20 @@ impl Project {
         self.overlays.iter_mut().map(|o| &mut o.clip).find(|c| c.id == id).ok_or_else(|| anyhow!("there is no clip {id}"))
     }
 
+    /// The same edit with the pictures as the camera made them.
+    pub fn uncorrected(&self) -> Project {
+        let mut p = self.clone();
+        p.clips.iter_mut().chain(p.overlays.iter_mut().map(|o| &mut o.clip)).for_each(Clip::uncorrect);
+        p
+    }
+
+    /// Only the footage: no titles or subtitles, which would count as part of the picture.
+    pub fn without_text(mut self) -> Project {
+        self.titles.clear();
+        self.subtitles.clear();
+        self
+    }
+
     /// Cuts a main-track clip in two at a timeline position. The right half gets a new id.
     pub fn split(&mut self, at: f64) -> Result<(u32, u32)> {
         let frame = self.frames(at);
@@ -344,10 +390,19 @@ pub fn check_clip(c: &Clip, duration: f64) -> Result<()> {
     let ok = (-4.0..=4.0).contains(&k.exposure)
         && (0.2..=3.0).contains(&k.contrast)
         && (0.0..=3.0).contains(&k.saturation)
-        && (-1.0..=1.0).contains(&k.temperature)
-        && (-1.0..=1.0).contains(&k.tint);
+        && [k.temperature, k.tint, k.highlights, k.shadows].iter().all(|v| (-1.0..=1.0).contains(v));
     if !ok {
         bail!("a color value is out of range");
+    }
+    if !(0.0..=1.0).contains(&c.denoise) || !(0.0..=2.0).contains(&c.sharpen) {
+        bail!("denoise must be between 0 and 1, and sharpen between 0 and 2");
+    }
+    let v = &c.curves;
+    for line in [&v.all, &v.red, &v.green, &v.blue] {
+        let inside = line.iter().flatten().all(|n| (0.0..=1.0).contains(n));
+        if line.len() > 16 || !inside || line.windows(2).any(|w| w[1][0] - w[0][0] < 0.001) {
+            bail!("a curve takes at most 16 points [input, output], from 0 to 1, with the inputs rising");
+        }
     }
     Ok(())
 }
@@ -459,6 +514,20 @@ impl Store {
         write_json(&current, &p)?;
         std::fs::remove_file(file)?;
         Ok(p)
+    }
+
+    /// The version undo would go back to.
+    pub fn previous(&self, name: &str) -> Result<Project> {
+        let last = steps(&self.folder(name)?.join("history")).pop().ok_or_else(|| anyhow!("this project has no earlier version"))?;
+        Ok(serde_json::from_slice(&std::fs::read(last)?)?)
+    }
+
+    /// A version kept for undo or redo. After an undo, a new edit can take over a number.
+    pub fn version(&self, name: &str, revision: u64) -> Result<Project> {
+        let dir = self.folder(name)?;
+        let file = ["history", "redo"].iter().map(|d| dir.join(d).join(format!("{revision:08}.json"))).find(|f| f.is_file());
+        let file = file.ok_or_else(|| anyhow!("version {revision} is no longer kept"))?;
+        Ok(serde_json::from_slice(&std::fs::read(file)?)?)
     }
 
     /// Whether undo and redo have somewhere to go.

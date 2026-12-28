@@ -3,10 +3,11 @@
 
 use crate::ff;
 use crate::media::{self, MediaInfo};
-use crate::model::{Place, Project};
+use crate::measure::{self, Cast};
+use crate::model::{Clip, Place, Project};
 use crate::render::{Renderer, to_rgb8};
 use crate::text::{Style, Typesetter};
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use rayon::prelude::*;
 use std::io::Read;
 use std::path::Path;
@@ -38,7 +39,7 @@ fn sheet(tiles: &[(String, Vec<u16>)], w: usize, h: usize, columns: usize) -> Re
         }
     }
     let mut jpg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, 82).encode(&all, sw as u32, sh as u32, image::ExtendedColorType::Rgb8)?;
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpg, if tiles.len() <= 4 { 92 } else { 82 }).encode(&all, sw as u32, sh as u32, image::ExtendedColorType::Rgb8)?;
     Ok(jpg)
 }
 
@@ -73,18 +74,49 @@ pub fn spread(from: f64, to: f64, count: usize) -> Vec<f64> {
     (0..count).map(|i| from + (to - from) * (i as f64 + 0.5) / count as f64).collect()
 }
 
-pub fn of_media(info: &MediaInfo, times: &[f64]) -> Result<Vec<u8>> {
+/// How much of the picture to show and how large.
+#[derive(Clone, Copy, Default)]
+pub struct View {
+    /// x, y, width, height as fractions of the picture.
+    pub region: Option<[f64; 4]>,
+    /// Width of each picture in pixels.
+    pub width: Option<usize>,
+}
+
+impl View {
+    /// Columns and tile width for pictures of `pw` x `ph` pixels at full size.
+    fn grid(&self, count: usize, pw: f64, ph: f64) -> (usize, usize) {
+        let (cw, ch) = self.region.map_or((pw, ph), |r| (pw * r[2], ph * r[3]));
+        let (columns, w) = grid(count, cw >= ch);
+        // Never larger than the source, except that a very small part is still shown big enough to see.
+        let w = (self.width.unwrap_or(w) as f64).min(cw.max(320.0));
+        // The whole sheet stays a size that image models take.
+        let most = (MOST_PIXELS / count as f64 * cw / ch).sqrt();
+        (columns, (w.min(most) / 2.0).round().max(8.0) as usize * 2)
+    }
+
+    /// The camera's small proxy is enough for small pictures of the whole frame.
+    fn close(&self) -> bool {
+        self.region.is_some() || self.width.is_some_and(|w| w > 720)
+    }
+}
+
+const MOST_PIXELS: f64 = 9_000_000.0;
+
+pub fn of_media(info: &MediaInfo, times: &[f64], view: View) -> Result<Vec<u8>> {
     if !info.has_video {
         bail!("{} has no picture", info.path.display());
     }
-    let (columns, w) = grid(times.len(), info.width >= info.height);
-    let h = ((w as f64 * info.height as f64 / info.width as f64 / 2.0).round() as usize) * 2;
-    let file = info.proxy.as_deref().unwrap_or(&info.path);
+    let (columns, w) = view.grid(times.len(), info.width as f64, info.height as f64);
+    let [x, y, rw, rh] = view.region.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+    let h = ((w as f64 * info.height as f64 * rh / (info.width as f64 * rw) / 2.0).round() as usize).max(1) * 2;
+    let file = info.proxy.as_deref().filter(|_| !view.close()).unwrap_or(&info.path);
     let matrix = if info.matrix_known { "" } else { ":in_color_matrix=bt709" };
+    let crop = if view.region.is_some() { format!("crop=iw*{rw:.5}:ih*{rh:.5}:iw*{x:.5}:ih*{y:.5},") } else { String::new() };
     let one = |t: &f64| -> Result<(String, Vec<u16>)> {
         let mut c = ff::ffmpeg()?;
         c.args(["-ss", &format!("{t:.3}"), "-i"]).arg(file);
-        c.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("scale={w}:{h}:flags=bicubic{matrix}:out_range=pc,format=rgb48le")]);
+        c.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("{crop}scale={w}:{h}:flags=bicubic{matrix}:out_range=pc,format=rgb48le")]);
         c.args(["-f", "rawvideo", "-"]);
         let raw = ff::run(c, "reading a picture")?;
         if raw.len() != w * h * 6 {
@@ -98,14 +130,119 @@ pub fn of_media(info: &MediaInfo, times: &[f64]) -> Result<Vec<u8>> {
     sheet(&tiles, w, h, columns)
 }
 
-pub fn of_project(p: &Project, times: &[f64]) -> Result<Vec<u8>> {
-    let (columns, tile) = grid(times.len(), p.width >= p.height);
-    let short = (tile as f64 * (p.height as f64 / p.width as f64).min(1.0)) as u32;
+/// Finished pictures of the edit, all of one size.
+struct Shots {
+    w: usize,
+    h: usize,
+    pictures: Vec<Vec<u16>>,
+}
+
+/// `w` is the width wanted for what `view` shows. Times must rise.
+fn shoot(p: &Project, times: &[f64], view: View, w: usize) -> Result<Shots> {
+    let whole = w as f64 / view.region.map_or(1.0, |r| r[2]);
+    let short = whole * (p.height as f64 / p.width as f64).min(1.0);
+    let mut r = Renderer::new(p, Some(short.round().max(2.0) as u32), !view.close())?;
+    let mut s = Shots { w: r.w, h: r.h, pictures: vec![] };
+    for t in times {
+        let px = r.frame(p.frames(*t))?;
+        s.pictures.push(match view.region {
+            None => px,
+            Some(region) => {
+                let (part, cw, ch) = measure::crop(&px, r.w, r.h, region);
+                // Whole steps, so that what is seen are still the real pixels.
+                let k = w.div_ceil(cw).max(1);
+                (s.w, s.h) = (cw * k, ch * k);
+                (0..s.w * s.h).flat_map(|i| part[(i / s.w / k * cw + i % s.w / k) * 3..][..3].iter().copied()).collect()
+            }
+        });
+    }
+    Ok(s)
+}
+
+pub fn of_project(p: &Project, times: &[f64], view: View) -> Result<Vec<u8>> {
+    let (columns, w) = view.grid(times.len(), p.width as f64, p.height as f64);
     let mut order: Vec<f64> = times.to_vec();
     order.sort_by(f64::total_cmp);
-    let mut r = Renderer::new(p, Some(short), true)?;
-    let tiles = order.iter().map(|t| Ok((format!("{t:.1}s"), r.frame(p.frames(*t))?))).collect::<Result<Vec<_>>>()?;
-    sheet(&tiles, r.w, r.h, columns)
+    let s = shoot(p, &order, view, w)?;
+    let tiles: Vec<_> = order.iter().map(|t| format!("{t:.1}s")).zip(s.pictures).collect();
+    sheet(&tiles, s.w, s.h, columns)
+}
+
+/// Two versions of the edit side by side at the same moments.
+pub fn compare(before: &Project, after: &Project, times: &[f64], view: View) -> Result<Vec<u8>> {
+    let count = times.len() * 2;
+    let (_, w) = view.grid(count, after.width as f64, after.height as f64);
+    let (a, b) = (shoot(before, times, view, w)?, shoot(after, times, view, w)?);
+    if (a.w, a.h) != (b.w, b.h) {
+        bail!("the two versions have different frame sizes");
+    }
+    let columns = if count > 2 && a.w < a.h { 4 } else { 2 };
+    let tiles: Vec<_> = times
+        .iter()
+        .zip(a.pictures.into_iter().zip(b.pictures))
+        .flat_map(|(t, (a, b))| [(format!("before {t:.1}s"), a), (format!("after {t:.1}s"), b)])
+        .collect();
+    sheet(&tiles, a.w, a.h, columns)
+}
+
+/// A project that shows one file as it is, to measure it with the same code as an edit.
+pub fn as_project(info: &MediaInfo) -> Result<Project> {
+    if !info.has_video {
+        bail!("{} has no picture", info.path.display());
+    }
+    let fps = if info.fps > 0.0 { info.fps } else { 30.0 };
+    let mut p = Project::new("source", (info.width & !1).max(2), (info.height & !1).max(2), ((fps * 1000.0).round() as u32, 1000));
+    p.clips.push(Clip::new(1, info.path.clone(), info.duration));
+    Ok(p)
+}
+
+/// The white balance a clip needs, from pictures across it or from one spot in the finished frame
+/// (timeline seconds, x and y as fractions) that should be white or grey.
+pub fn white_balance(p: &Project, id: u32, point: Option<[f64; 3]>) -> Result<Cast> {
+    let mut p = p.clone().without_text();
+    let c = p.clip_mut(id)?;
+    let lut = c.lut.take();
+    c.uncorrect();
+    c.lut = lut;
+    let Some([t, x, y]) = point else {
+        let c = Clip { transition: None, speed: 1.0, fade_in: 0.0, fade_out: 0.0, ..c.clone() };
+        let mut one = as_project(&media::probe(&c.file)?)?;
+        let len = c.end - c.start;
+        one.clips = vec![c];
+        let mut r = Renderer::new(&one, Some(540), false)?;
+        let mut all = Vec::new();
+        for t in spread(0.0, len, 8) {
+            let px = r.frame(one.frames(t))?;
+            all.extend(px.as_chunks::<3>().0.iter().step_by((r.w * r.h / 40_000).max(1)).copied());
+        }
+        let (rgb, share) = measure::neutral(all.into_iter()).ok_or_else(|| anyhow!("the picture is too dark or too bright to find anything grey in; give a point"))?;
+        let (temperature, tint) = measure::balance(rgb);
+        return Ok(Cast { temperature, tint, share });
+    };
+    let n = p.frames(t);
+    let shown = |start: i64, len: i64| n >= start && n < start + len;
+    let main = p.clips.iter().position(|c| c.id == id);
+    let there = match main {
+        Some(i) => p.layout().iter().any(|l| l.index == i && shown(l.start, l.len)),
+        None => p.overlays.iter().any(|o| o.clip.id == id && shown(p.frames(o.at), p.clip_len(&o.clip))),
+    };
+    if !there {
+        bail!("clip {id} is not on screen at {t:.2}s");
+    }
+    if main.is_some() {
+        p.overlays.clear();
+    }
+    let mut r = Renderer::new(&p, None, false)?;
+    let px = r.frame(n)?;
+    let v = measure::spot(&px, r.w, r.h, x, y);
+    if v.iter().any(|c| *c > 0.97) {
+        bail!("that spot ({}) is overexposed and has lost its color; choose a grey or a less bright white", measure::hex(v));
+    }
+    if v.iter().all(|c| *c < 0.08) {
+        bail!("that spot ({}) is too dark to judge; choose a brighter grey or white", measure::hex(v));
+    }
+    let (temperature, tint) = measure::balance(measure::linear(v));
+    Ok(Cast { temperature, tint, share: 1.0 })
 }
 
 #[derive(Default, Clone)]

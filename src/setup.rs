@@ -101,7 +101,7 @@ pub fn selftest() -> Result<()> {
         let mut p = Project::new("thử", 1280, 720, (30, 1));
         p.clips = vec![clip(1)?, clip(2)?];
         p.clips[1].transition = Some(Transition { kind: TransitionKind::Dissolve, duration: 0.5 });
-        look::of_project(&p, &[0.5, 1.2])?;
+        look::of_project(&p, &[0.5, 1.2], Default::default())?;
         println!("[2/3] Ghép hình và xem thử: được");
         let out = dir.join("kết quả.mp4");
         export(&p, &Export { draft: false, encoder: Encoder::X264 }, &out, &Default::default(), &Default::default())?;

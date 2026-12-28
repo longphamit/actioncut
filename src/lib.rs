@@ -1,11 +1,14 @@
 #[cfg(feature = "gui")]
 pub mod app;
+pub mod activity;
 pub mod audio;
+pub mod detail;
 pub mod edit;
 pub mod ff;
 pub mod grade;
 pub mod look;
 pub mod mcp;
+pub mod measure;
 pub mod media;
 pub mod model;
 pub mod render;

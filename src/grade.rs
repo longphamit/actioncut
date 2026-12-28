@@ -1,6 +1,6 @@
 //! Color: 3D LUTs and the basic corrections, on 16-bit RGB so 10-bit log footage keeps its steps.
 
-use crate::model::Color;
+use crate::model::Clip;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::path::Path;
@@ -86,17 +86,20 @@ impl Lut3 {
 pub struct Grade {
     lut: Option<Lut3>,
     /// Exposure, white balance and contrast act on one channel each, so they fit in tables.
-    curves: Option<[Vec<f32>; 3]>,
+    basic: Option<[Vec<f32>; 3]>,
+    /// What the shadows and highlights settings multiply a pixel by, by its brightness.
+    tone: Option<Vec<f32>>,
     saturation: f32,
+    curves: Option<[Vec<f32>; 3]>,
 }
 
 const GAMMA: f32 = 2.4;
 const PIVOT: f32 = 0.42;
 
 impl Grade {
-    pub fn new(lut: Option<&Path>, c: &Color) -> Result<Option<Self>> {
-        let plain = Color { saturation: c.saturation, ..Default::default() };
-        let curves = (*c != plain).then(|| {
+    pub fn new(clip: &Clip) -> Result<Option<Self>> {
+        let c = &clip.color;
+        let basic = ((c.exposure, c.contrast, c.temperature, c.tint) != (0.0, 1.0, 0.0, 0.0)).then(|| {
             // Warm lifts red and lowers blue; magenta lowers green.
             let gain = [1.0 + 0.35 * c.temperature + 0.1 * c.tint, 1.0 - 0.25 * c.tint, 1.0 - 0.35 * c.temperature + 0.1 * c.tint];
             // Keep the brightness of a grey where it was.
@@ -112,11 +115,30 @@ impl Grade {
                     .collect()
             })
         });
-        let lut = lut.map(Lut3::load).transpose()?;
-        if lut.is_none() && curves.is_none() && c.saturation == 1.0 {
+        let tone = (c.shadows != 0.0 || c.highlights != 0.0).then(|| {
+            // Each end can be opened up further than it can be pressed together, or tones would trade places.
+            let k = |v: f32, open: bool| v * if open { 2.0 } else { 0.9 };
+            let (s, h) = (k(c.shadows, c.shadows > 0.0), k(c.highlights, c.highlights < 0.0));
+            (0..=65535u32)
+                .map(|i| {
+                    let y = i.max(1) as f32 / 65535.0;
+                    1.0 + (1.0 - y) * (s * (1.0 - y).powi(2) + h * y * y)
+                })
+                .collect()
+        });
+        let own = &clip.curves;
+        let curves = [&own.all, &own.red, &own.green, &own.blue].iter().any(|c| !c.is_empty()).then(|| {
+            let all = curve(&own.all);
+            [&own.red, &own.green, &own.blue].map(|c| {
+                let one = curve(c);
+                (0..=65535u32).map(|i| one(all(i as f32 / 65535.0))).collect()
+            })
+        });
+        let lut = clip.lut.as_deref().map(Lut3::load).transpose()?;
+        if lut.is_none() && basic.is_none() && tone.is_none() && curves.is_none() && c.saturation == 1.0 {
             return Ok(None);
         }
-        Ok(Some(Grade { lut, curves, saturation: c.saturation }))
+        Ok(Some(Grade { lut, basic, tone, saturation: c.saturation, curves }))
     }
 
     pub fn apply(&self, pixels: &mut [u16]) {
@@ -126,12 +148,20 @@ impl Grade {
                 if let Some(l) = &self.lut {
                     v = l.apply(v);
                 }
-                if let Some(c) = &self.curves {
-                    v = std::array::from_fn(|i| c[i][(v[i].clamp(0.0, 1.0) * 65535.0 + 0.5) as usize]);
+                let look_up = |t: &[f32], v: f32| t[(v.clamp(0.0, 1.0) * 65535.0 + 0.5) as usize];
+                if let Some(c) = &self.basic {
+                    v = std::array::from_fn(|i| look_up(&c[i], v[i]));
+                }
+                if let Some(t) = &self.tone {
+                    let k = look_up(t, 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]);
+                    v = v.map(|c| c * k);
                 }
                 if self.saturation != 1.0 {
                     let y = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
                     v = v.map(|c| y + (c - y) * self.saturation);
+                }
+                if let Some(c) = &self.curves {
+                    v = std::array::from_fn(|i| look_up(&c[i], v[i]));
                 }
                 *px = v.map(|c| (c.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16);
             }
@@ -145,9 +175,87 @@ fn contrast(v: f32, k: f32) -> f32 {
     if v < PIVOT { PIVOT * (v / PIVOT).powf(k) } else { 1.0 - (1.0 - PIVOT) * ((1.0 - v) / (1.0 - PIVOT)).powf(k) }
 }
 
+/// A smooth line through the points that never swings past them (Fritsch and Carlson's monotone cubic).
+pub fn curve(points: &[[f32; 2]]) -> impl Fn(f32) -> f32 + Sync + use<> {
+    let mut p = points.to_vec();
+    if p.first().is_none_or(|a| a[0] > 0.0) {
+        p.insert(0, [0.0, 0.0]);
+    }
+    if p.last().is_none_or(|a| a[0] < 1.0) {
+        p.push([1.0, 1.0]);
+    }
+    let n = p.len();
+    let slope: Vec<f32> = p.windows(2).map(|a| (a[1][1] - a[0][1]) / (a[1][0] - a[0][0])).collect();
+    let mut m: Vec<f32> = (0..n)
+        .map(|i| match i {
+            0 => slope[0],
+            i if i == n - 1 => slope[n - 2],
+            i if slope[i - 1] * slope[i] <= 0.0 => 0.0,
+            i => (slope[i - 1] + slope[i]) / 2.0,
+        })
+        .collect();
+    for i in 0..n - 1 {
+        if slope[i] == 0.0 {
+            (m[i], m[i + 1]) = (0.0, 0.0);
+            continue;
+        }
+        let (a, b) = (m[i] / slope[i], m[i + 1] / slope[i]);
+        let d = a * a + b * b;
+        if d > 9.0 {
+            let t = 3.0 / d.sqrt();
+            (m[i], m[i + 1]) = (t * a * slope[i], t * b * slope[i]);
+        }
+    }
+    move |x| {
+        let x = x.clamp(0.0, 1.0);
+        let i = p[1..n - 1].iter().take_while(|a| a[0] <= x).count();
+        let w = p[i + 1][0] - p[i][0];
+        let t = (x - p[i][0]) / w;
+        let (t2, t3) = (t * t, t * t * t);
+        let y = (2.0 * t3 - 3.0 * t2 + 1.0) * p[i][1] + (t3 - 2.0 * t2 + t) * w * m[i] + (3.0 * t2 - 2.0 * t3) * p[i + 1][1] + (t3 - t2) * w * m[i + 1];
+        y.clamp(0.0, 1.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{Color, Curves};
+
+    fn graded(color: Color, curves: Curves, mut px: [u16; 6]) -> [u16; 6] {
+        if let Some(g) = Grade::new(&Clip { color, curves, ..Clip::new(1, "a".into(), 1.0) }).unwrap() {
+            g.apply(&mut px);
+        }
+        px
+    }
+
+    #[test]
+    fn shadows_and_highlights_move_their_own_end_and_never_swap_tones() {
+        let px = [8000u16, 8000, 8000, 58000, 58000, 58000];
+        let run = |shadows, highlights| graded(Color { shadows, highlights, ..Default::default() }, Curves::default(), px);
+        let up = run(1.0, 0.0);
+        assert!(up[0] > 14000 && up[3] < 59000, "{up:?}");
+        let down = run(0.0, -1.0);
+        assert!(down[3] < 50000 && down[0] > 7000, "{down:?}");
+        for (s, h) in [(1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (-1.0, -1.0)] {
+            let line: Vec<u16> = (0..=255u16).map(|i| graded(Color { shadows: s, highlights: h, ..Default::default() }, Curves::default(), [i * 257; 6])[0]).collect();
+            assert!(line.windows(2).all(|w| w[1] >= w[0]), "{s} {h}");
+            assert_eq!((line[0], line[255]), (0, 65535));
+        }
+    }
+
+    #[test]
+    fn curves_pass_through_their_points() {
+        let f = curve(&[[0.25, 0.15], [0.75, 0.85]]);
+        for (x, y) in [(0.0, 0.0), (0.25, 0.15), (0.75, 0.85), (1.0, 1.0)] {
+            assert!((f(x) - y).abs() < 1e-5);
+        }
+        assert!((0..100).all(|i| f((i + 1) as f32 / 100.0) >= f(i as f32 / 100.0)));
+        assert!((curve(&[])(0.37) - 0.37).abs() < 1e-6);
+        let blue = Curves { blue: vec![[0.5, 0.7]], ..Default::default() };
+        let px = graded(Color::default(), blue, [32768; 6]);
+        assert!(px[0].abs_diff(32768) < 3 && px[2] > 45000, "{px:?}");
+    }
 
     fn cube(f: impl Fn([f32; 3]) -> [f32; 3]) -> Lut3 {
         let n = 9;
@@ -183,9 +291,7 @@ mod tests {
     fn corrections_move_the_right_way() {
         let run = |c: Color| {
             let mut px = [20000u16, 20000, 20000, 45000, 20000, 9000];
-            if let Some(g) = Grade::new(None, &c).unwrap() {
-                g.apply(&mut px);
-            }
+            px = graded(c, Curves::default(), px);
             px
         };
         let same = run(Color::default());
