@@ -5,6 +5,8 @@ ActionCut contains no code copied from another video editor. Projects read while
   Shotcut              GPL-3.0             how DJI LRF files are used as proxies (from its documentation)
   PySceneDetect        BSD-3-Clause        the cut test in src/look.rs follows its ContentDetector
 
+Color-look interface and broad warm, cool, vintage and cinematic styles were informed by public descriptions from VSCO and CapCut. ActionCut's preset names, parameters and implementation are original; they do not reproduce either product's formulas.
+
 PySceneDetect: Copyright (C) 2014, Brandon Castellano. BSD 3-Clause License:
 
 Redistribution and use in source and binary forms, with or without

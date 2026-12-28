@@ -40,6 +40,7 @@ cargo run --bin actioncut -- selftest                     # làm và xuất mộ
 **Bộ cài Windows:** cài NSIS, gom `actioncut.exe`, `actioncut-app.exe` (bản `--release`), `ffmpeg.exe`, `ffprobe.exe`, `NOTICE`, `README.md`, `FFMPEG.txt` vào một thư mục, rồi chạy:
 `makensis -DBIN=<thư mục đó> -DOUT=<ActionCut-Setup.exe> packaging/installer.nsi`.
 `FFMPEG.txt` ghi phiên bản, giấy phép GPL và nơi lấy mã nguồn FFmpeg; phải đi kèm khi phát hành. Khi tăng phiên bản, sửa ở `Cargo.toml`, `packaging/installer.nsi` và `packaging/manifest.json`.
+Chỉ để một bộ cài hiện hành ở `D:\actioncut\ActionCut-Setup.exe`; những lần build sau cập nhật file này, không tạo thêm bộ cài với tên khác trong thư mục project. Giữ bản cũ có thể khôi phục khi cần.
 
 ## Kiến trúc
 
@@ -58,7 +59,7 @@ người --> app/, edit.rs --+
 | `src/text.rs` | Vẽ chữ |
 | `src/look.rs` | Ảnh tổng hợp và phân tích clip cho agent xem, ảnh thu nhỏ |
 | `src/media.rs`, `src/ff.rs` | Đọc thông tin file, tìm proxy `.LRF`; tìm và chạy FFmpeg |
-| `src/mcp.rs` | 21 công cụ MCP |
+| `src/mcp.rs` | Các công cụ MCP |
 | `src/setup.rs`, `src/main.rs` | Tự kiểm tra, đăng ký với ứng dụng Claude, dòng lệnh |
 | `src/edit.rs` | Thao tác tay trên timeline, tách khỏi phần vẽ để test được |
 | `src/app/` | Cửa sổ (egui): `mod.rs` khung và bảng chỉnh, `timeline.rs`, `player.rs` phát hình và tiếng, `loader.rs` việc chậm chạy nền |
@@ -80,6 +81,12 @@ người --> app/, edit.rs --+
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
 
 ## Trạng thái (28/12/2026, bản 0.2.1)
+
+Nhánh dashboard: đã thêm trang dự án, xoá mềm và chọn tỷ lệ theo video đầu tiên / 16:9 / 9:16; đã chạy test phần lõi và pipeline FFmpeg trên Windows. Chưa thử footage Action 4 thật hay thao tác đầy đủ trên cửa sổ mới.
+
+Nhánh bộ lọc: thêm bộ lọc màu có cường độ riêng, chỉnh clip tại vị trí phát và chọn độ phân giải bản xuất; đã chạy test phần lõi và pipeline FFmpeg trên Windows. Chưa thử giao diện mới theo yêu cầu người dùng và chưa thử trên footage Action 4 thật.
+
+Hộp xuất đã tách rõ chất lượng, độ phân giải và kiểu nén để tránh hiểu nhầm; thay đổi giao diện này chưa được mở thử.
 
 Đã chạy trên Windows 10 của người dùng: tự kiểm tra 3/3 (bản 0.1.0), cửa sổ 0.2.1 mở và đóng được.
 

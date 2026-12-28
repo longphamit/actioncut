@@ -36,11 +36,11 @@ Tự build (cần [Rust](https://rustup.rs)): `cargo install --path . --locked`.
 | Việc | Công cụ |
 |---|---|
 | Xem footage | `list_media`, `view_media`, `analyze_media` |
-| Dựng | `create_project`, `get_project`, `add_clips`, `edit_clips`, `move_clip`, `split_clip`, `remove_items`, `undo` |
+| Dựng | `list_projects`, `create_project`, `get_project`, `set_project_size`, `delete_project`, `add_clips`, `edit_clips`, `move_clip`, `split_clip`, `remove_items`, `undo`, `redo` |
 | Thêm lớp | `add_overlay` (B-roll, hình trong hình), `add_titles`, `set_subtitles`, `add_music` |
 | Kiểm tra và xuất | `preview`, `render`, `render_status`, `cancel_render`, `status` |
 
-`edit_clips` chỉnh được: cắt đầu đuôi, tốc độ, zoom, khung dọc/ngang, LUT, màu, âm lượng, chuyển cảnh, fade.
+`edit_clips` chỉnh được: cắt đầu đuôi, tốc độ, zoom, khung dọc/ngang, LUT, màu, bộ lọc `look` và `look_strength` (0–1), âm lượng, chuyển cảnh, fade. Các bộ lọc có `cinematic`, `warm`, `cool`, `vintage`, `vibrant`, `black_white`, hoặc `none` để bỏ bộ lọc. `render` nhận thêm `resolution` (720, 1080, 1440, 2160) cho bản cuối.
 
 ## Cách hoạt động
 
@@ -58,10 +58,16 @@ Chạy test: `cargo test`.
 
 ## Cửa sổ kéo thả
 
-Mở ActionCut từ Desktop hoặc menu Start. Cửa sổ và Claude dùng chung project trong `Videos/ActionCut`, bên nào sửa thì bên kia thấy.
+Mở ActionCut từ Desktop hoặc menu Start để vào trang danh sách dự án. Tạo dự án mới hoặc chọn dự án đã có để tiếp tục. Cửa sổ và Claude dùng chung project trong `Videos/ActionCut`, bên nào sửa thì bên kia thấy.
+
+- Khi tạo dự án, mặc định khung hình theo video đầu tiên đưa vào thư viện hoặc hàng Video chính. Cũng có thể chọn ngang 16:9 hoặc dọc 9:16, và đổi lại trong bảng Project.
+- Trang dự án có nút Xoá và yêu cầu xác nhận. Dự án bị ẩn khỏi danh sách; file `project.deleted.json`, lịch sử và video đã xuất vẫn nằm trong thư mục dự án để có thể khôi phục thủ công. Video gốc không bị xoá. Muốn khôi phục, đóng cửa sổ và MCP của ActionCut rồi đổi `project.deleted.json` thành `project.json`.
+- Bấm Thêm video hoặc kéo file từ máy vào thư viện; sau đó kéo xuống timeline hoặc nhấp đúp để thêm.
 
 - Kéo video từ thư viện xuống hàng Video chính, lên hàng Lớp trên, hoặc kéo nhạc xuống hàng Nhạc. Nhấp đúp để thêm vào cuối.
 - Kéo hai mép để cắt, kéo thân để đổi chỗ. Ctrl + lăn chuột để phóng to timeline.
+- Khi chưa chọn mục nào, bảng bên phải chỉnh clip tại vị trí phát; chọn bộ lọc Điện ảnh, Nắng ấm, Tông lạnh, Hoài cổ, Rực rỡ hoặc Đen trắng và điều chỉnh cường độ. LUT và các thanh chỉnh tay vẫn được giữ. Footage D-Log M cần LUT chuyển phù hợp trước khi áp bộ lọc.
+- Khi xuất bản đầy đủ, chọn kích thước project hoặc 720p, 1080p, 1440p, 4K; tỷ lệ ngang/dọc được giữ nguyên. 1080p và H.264 là lựa chọn phổ biến cho YouTube. Phóng lớn video gốc độ phân giải thấp không tự tạo thêm chi tiết.
 - Phím: Space phát/dừng, S tách, Delete xoá, Ctrl+Z hoàn tác, Ctrl+Y làm lại, mũi tên trái/phải đi từng khung hình.
 - Video xuất ra nằm trong `Videos/ActionCut/<project>/exports`.
 
