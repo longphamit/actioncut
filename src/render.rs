@@ -174,8 +174,9 @@ impl Renderer {
                 if reading(old) != reading(new) {
                     continue;
                 }
-                if (&old.lut, old.color) != (&new.lut, new.color) {
-                    s.grade = Grade::new(new.lut.as_deref(), &new.color)?.map(Arc::new);
+                if (&old.lut, old.color, old.look, old.look_strength) != (&new.lut, new.color, new.look, new.look_strength) {
+                    let color = crate::grade::with_look(&new.color, new.look, new.look_strength);
+                    s.grade = Grade::new(new.lut.as_deref(), &color)?.map(Arc::new);
                 }
                 s.clip = (*new).clone();
                 next.sources.insert(id, s);
@@ -206,7 +207,8 @@ impl Renderer {
         let base = if c.fit == Fit::Fill { sx.max(sy) } else { sx.min(sy) };
         let zoom_max = c.zoom.max(c.zoom_end);
         let (dw, dh) = (even(info.width as f64 * base * zoom_max), even(info.height as f64 * base * zoom_max));
-        let grade = Grade::new(c.lut.as_deref(), &c.color)?.map(Arc::new);
+        let color = crate::grade::with_look(&c.color, c.look, c.look_strength);
+        let grade = Grade::new(c.lut.as_deref(), &color)?.map(Arc::new);
         self.sources.insert(c.id, Source { clip: c.clone(), room: (rw, rh), info, file, dw, dh, zoom_max, grade, decoder: None });
         Ok(())
     }
@@ -442,6 +444,20 @@ pub enum Encoder {
 pub struct Export {
     pub draft: bool,
     pub encoder: Encoder,
+}
+
+/// Scale the shorter side to a chosen output size while preserving the project aspect ratio.
+pub fn output_size(width: u32, height: u32, short: u32) -> Result<(u32, u32)> {
+    if width == 0 || height == 0 || ![720, 1080, 1440, 2160].contains(&short) {
+        bail!("invalid export resolution");
+    }
+    let base = width.min(height) as u64;
+    let scale = |side: u32| ((side as u64 * short as u64 + base) / (2 * base)) * 2;
+    let (w, h) = (scale(width), scale(height));
+    if w < 2 || h < 2 || w > 16384 || h > 16384 {
+        bail!("export dimensions exceed the supported size");
+    }
+    Ok((w as u32, h as u32))
 }
 
 /// The first hardware H.264 encoder that really works on this computer.

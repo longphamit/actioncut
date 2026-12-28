@@ -1,6 +1,6 @@
 //! Color: 3D LUTs and the basic corrections, on 16-bit RGB so 10-bit log footage keeps its steps.
 
-use crate::model::Color;
+use crate::model::{Color, ColorLook};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use std::path::Path;
@@ -92,6 +92,27 @@ pub struct Grade {
 
 const GAMMA: f32 = 2.4;
 const PIVOT: f32 = 0.42;
+
+/// Original, restrained looks. Strength interpolates between neutral and the chosen look.
+pub fn with_look(manual: &Color, look: ColorLook, strength: f32) -> Color {
+    let (exposure, contrast, saturation, temperature, tint) = match look {
+        ColorLook::None => (0.0, 1.0, 1.0, 0.0, 0.0),
+        ColorLook::Cinematic => (-0.08, 1.20, 0.82, -0.10, 0.03),
+        ColorLook::Warm => (0.04, 1.08, 1.06, 0.25, 0.02),
+        ColorLook::Cool => (0.0, 1.10, 0.90, -0.25, -0.02),
+        ColorLook::Vintage => (0.06, 0.83, 0.78, 0.16, 0.04),
+        ColorLook::Vibrant => (0.03, 1.10, 1.28, 0.04, 0.0),
+        ColorLook::BlackWhite => (0.0, 1.15, 0.0, 0.0, 0.0),
+    };
+    let s = strength.clamp(0.0, 1.0);
+    Color {
+        exposure: manual.exposure + exposure * s,
+        contrast: manual.contrast * (1.0 + (contrast - 1.0) * s),
+        saturation: manual.saturation * (1.0 + (saturation - 1.0) * s),
+        temperature: manual.temperature + temperature * s,
+        tint: manual.tint + tint * s,
+    }
+}
 
 impl Grade {
     pub fn new(lut: Option<&Path>, c: &Color) -> Result<Option<Self>> {
@@ -197,5 +218,19 @@ mod tests {
         assert!(grey[3] == grey[4] && grey[4] == grey[5]);
         let hard = run(Color { contrast: 1.6, ..Default::default() });
         assert!(hard[0] < 20000 && hard[3] > 45000);
+    }
+
+    #[test]
+    fn look_strength_preserves_manual_controls_and_can_be_disabled() {
+        let manual = Color { exposure: 0.3, temperature: 0.1, ..Color::default() };
+        for look in [ColorLook::Cinematic, ColorLook::Warm, ColorLook::Cool, ColorLook::Vintage, ColorLook::Vibrant, ColorLook::BlackWhite] {
+            assert_eq!(with_look(&manual, look, 0.0), manual);
+            assert_ne!(with_look(&manual, look, 1.0), manual);
+        }
+        assert_eq!(with_look(&manual, ColorLook::None, 1.0), manual);
+        let bw = with_look(&manual, ColorLook::BlackWhite, 1.0);
+        assert_eq!(bw.saturation, 0.0);
+        assert_eq!(with_look(&manual, ColorLook::BlackWhite, 0.5).saturation, 0.5);
+        assert_eq!(manual.exposure, 0.3);
     }
 }
