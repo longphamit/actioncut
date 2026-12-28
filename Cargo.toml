@@ -1,0 +1,31 @@
+[package]
+name = "actioncut"
+version = "0.1.0"
+edition = "2024"
+description = "Video editor engine in Rust that agents drive over MCP, tuned for DJI action camera footage"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+bytemuck = "1"
+cosmic-text = "0.19"
+dirs = "6"
+dunce = "1"
+ebur128 = "0.1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+rayon = "1"
+rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "base64", "transport-io"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true
+
+# The pixel loops are unusable without optimisation.
+[profile.dev]
+opt-level = 2

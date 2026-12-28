@@ -1,0 +1,437 @@
+//! The project: what the edit is, with no rendering in it. Saved as JSON, so a person or another
+//! program can read it. Times are seconds in the API and whole frames once laid out.
+
+use anyhow::{Context, Result, anyhow, bail};
+use rmcp::schemars::{self, JsonSchema};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Fit {
+    /// Fill the frame and crop what sticks out.
+    #[default]
+    Fill,
+    /// Show the whole picture with black bars.
+    Fit,
+    /// Show the whole picture over a blurred copy of itself.
+    Blur,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TransitionKind {
+    Dissolve,
+    DipBlack,
+    Wipe,
+    Slide,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Transition {
+    pub kind: TransitionKind,
+    /// Seconds. The two clips overlap for this long, so the edit gets shorter by it.
+    pub duration: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct Color {
+    /// Stops, -4 to 4.
+    pub exposure: f32,
+    /// 1 is unchanged, 0.5 to 2.
+    pub contrast: f32,
+    /// 1 is unchanged, 0 is black and white, up to 3.
+    pub saturation: f32,
+    /// -1 (cooler, bluer) to 1 (warmer).
+    pub temperature: f32,
+    /// -1 (greener) to 1 (more magenta).
+    pub tint: f32,
+}
+
+impl Default for Color {
+    fn default() -> Self {
+        Color { exposure: 0.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0 }
+    }
+}
+
+fn one() -> f64 {
+    1.0
+}
+fn half() -> f64 {
+    0.5
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Clip {
+    pub id: u32,
+    pub file: PathBuf,
+    /// In and out points in the source file, seconds.
+    pub start: f64,
+    pub end: f64,
+    #[serde(default = "one")]
+    pub speed: f64,
+    #[serde(default)]
+    pub volume_db: f64,
+    #[serde(default)]
+    pub mute: bool,
+    #[serde(default)]
+    pub fit: Fit,
+    #[serde(default = "half")]
+    pub focus_x: f64,
+    #[serde(default = "half")]
+    pub focus_y: f64,
+    #[serde(default = "one")]
+    pub zoom: f64,
+    /// Zoom reached at the end of the clip; equal to `zoom` for a still frame.
+    #[serde(default = "one")]
+    pub zoom_end: f64,
+    #[serde(default)]
+    pub lut: Option<PathBuf>,
+    #[serde(default)]
+    pub color: Color,
+    #[serde(default)]
+    pub transition: Option<Transition>,
+    #[serde(default)]
+    pub fade_in: f64,
+    #[serde(default)]
+    pub fade_out: f64,
+}
+
+/// B-roll or picture-in-picture over the main track.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Overlay {
+    /// Where it starts on the timeline, seconds.
+    pub at: f64,
+    /// x, y, width, height as fractions of the frame.
+    pub rect: [f64; 4],
+    pub clip: Clip,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    Top,
+    #[default]
+    Center,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Title {
+    pub id: u32,
+    pub text: String,
+    pub at: f64,
+    pub duration: f64,
+    pub place: Place,
+    /// Letter height as a percentage of the frame's shorter side.
+    pub size: f64,
+    /// #rrggbb
+    pub color: String,
+    pub bold: bool,
+    /// Dark box behind the text.
+    pub background: bool,
+    pub fade: f64,
+    #[serde(default)]
+    pub font: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Music {
+    pub id: u32,
+    pub file: PathBuf,
+    pub at: f64,
+    /// Where to start inside the music file, seconds.
+    pub start: f64,
+    /// None plays to the end of the edit.
+    pub duration: Option<f64>,
+    pub volume_db: f64,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub repeat: bool,
+    /// How far to turn the music down while the clips' own sound is loud, dB. 0 is off.
+    pub duck_db: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Cue {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub format: u32,
+    pub revision: u64,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub next_id: u32,
+    pub clips: Vec<Clip>,
+    pub overlays: Vec<Overlay>,
+    pub titles: Vec<Title>,
+    pub music: Vec<Music>,
+    pub subtitles: Vec<Cue>,
+    /// Loudness the finished mix is brought to; None leaves it alone.
+    pub target_lufs: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub index: usize,
+    pub start: i64,
+    pub len: i64,
+    /// Frames shared with the previous clip.
+    pub overlap: i64,
+}
+
+impl Project {
+    pub fn new(name: &str, width: u32, height: u32, fps: (u32, u32)) -> Self {
+        Project {
+            format: 1,
+            revision: 0,
+            name: name.into(),
+            width,
+            height,
+            fps_num: fps.0,
+            fps_den: fps.1,
+            next_id: 1,
+            clips: vec![],
+            overlays: vec![],
+            titles: vec![],
+            music: vec![],
+            subtitles: vec![],
+            target_lufs: Some(-14.0),
+        }
+    }
+
+    pub fn fps(&self) -> f64 {
+        self.fps_num as f64 / self.fps_den as f64
+    }
+
+    pub fn frames(&self, seconds: f64) -> i64 {
+        (seconds * self.fps()).round() as i64
+    }
+
+    pub fn seconds(&self, frames: i64) -> f64 {
+        frames as f64 / self.fps()
+    }
+
+    pub fn take_id(&mut self) -> u32 {
+        self.next_id += 1;
+        self.next_id - 1
+    }
+
+    pub fn clip_len(&self, c: &Clip) -> i64 {
+        self.frames((c.end - c.start) / c.speed).max(1)
+    }
+
+    /// Clips sit end to end; a transition pulls a clip back over the one before it.
+    pub fn layout(&self) -> Vec<Placed> {
+        let mut out: Vec<Placed> = Vec::with_capacity(self.clips.len());
+        for (index, c) in self.clips.iter().enumerate() {
+            let len = self.clip_len(c);
+            let (mut start, mut overlap) = (0, 0);
+            if let Some(prev) = out.last() {
+                // The previous clip's own opening transition must be over before this one starts.
+                let room = (prev.len - prev.overlap).min(len);
+                overlap = c.transition.map_or(0, |t| self.frames(t.duration)).clamp(0, room);
+                start = prev.start + prev.len - overlap;
+            }
+            out.push(Placed { index, start, len, overlap });
+        }
+        out
+    }
+
+    pub fn total_frames(&self) -> i64 {
+        self.layout().last().map_or(0, |p| p.start + p.len)
+    }
+
+    pub fn clip_index(&self, id: u32) -> Result<usize> {
+        self.clips.iter().position(|c| c.id == id).ok_or_else(|| anyhow!("there is no clip {id} on the main track"))
+    }
+
+    /// Finds a clip on the main track or among the overlays.
+    pub fn clip_mut(&mut self, id: u32) -> Result<&mut Clip> {
+        if let Some(i) = self.clips.iter().position(|c| c.id == id) {
+            return Ok(&mut self.clips[i]);
+        }
+        self.overlays.iter_mut().map(|o| &mut o.clip).find(|c| c.id == id).ok_or_else(|| anyhow!("there is no clip {id}"))
+    }
+
+    /// Cuts a main-track clip in two at a timeline position. The right half gets a new id.
+    pub fn split(&mut self, at: f64) -> Result<(u32, u32)> {
+        let frame = self.frames(at);
+        let hit = self.layout().into_iter().rev().find(|p| frame > p.start && frame < p.start + p.len);
+        let p = hit.ok_or_else(|| anyhow!("no clip can be split at {at:.2}s (it is outside the edit or exactly on a cut)"))?;
+        let part = (frame - p.start) as f64 / p.len as f64;
+        let id = self.take_id();
+        let left = &mut self.clips[p.index];
+        let mut right = left.clone();
+        let middle = left.start + (left.end - left.start) * part;
+        let zoom = left.zoom + (left.zoom_end - left.zoom) * part;
+        (left.end, right.start) = (middle, middle);
+        (left.zoom_end, right.zoom) = (zoom, zoom);
+        left.fade_out = 0.0;
+        (right.id, right.fade_in, right.transition) = (id, 0.0, None);
+        let left_id = left.id;
+        self.clips.insert(p.index + 1, right);
+        Ok((left_id, id))
+    }
+}
+
+pub fn check_clip(c: &Clip, duration: f64) -> Result<()> {
+    let numbers = [c.start, c.end, c.speed, c.volume_db, c.focus_x, c.focus_y, c.zoom, c.zoom_end, c.fade_in, c.fade_out];
+    if numbers.iter().any(|n| !n.is_finite()) {
+        bail!("clip values must be ordinary numbers");
+    }
+    if c.start < 0.0 || c.end <= c.start {
+        bail!("the clip's end ({:.2}s) must come after its start ({:.2}s)", c.end, c.start);
+    }
+    if c.end > duration + 0.05 {
+        bail!("the clip ends at {:.2}s but {} is only {duration:.2}s long", c.end, c.file.display());
+    }
+    if !(0.05..=100.0).contains(&c.speed) {
+        bail!("speed must be between 0.05 and 100");
+    }
+    if ![c.zoom, c.zoom_end].iter().all(|z| (0.1..=4.0).contains(z)) {
+        bail!("zoom must be between 0.1 and 4");
+    }
+    if !(0.0..=1.0).contains(&c.focus_x) || !(0.0..=1.0).contains(&c.focus_y) {
+        bail!("focus_x and focus_y must be between 0 and 1");
+    }
+    if c.fade_in < 0.0 || c.fade_out < 0.0 || !(-60.0..=30.0).contains(&c.volume_db) {
+        bail!("fades cannot be negative, and volume_db must be between -60 and 30");
+    }
+    if let Some(t) = c.transition
+        && !(t.duration.is_finite() && (0.0..=10.0).contains(&t.duration))
+    {
+        bail!("a transition must last between 0 and 10 seconds");
+    }
+    let k = c.color;
+    let ok = (-4.0..=4.0).contains(&k.exposure)
+        && (0.2..=3.0).contains(&k.contrast)
+        && (0.0..=3.0).contains(&k.saturation)
+        && (-1.0..=1.0).contains(&k.temperature)
+        && (-1.0..=1.0).contains(&k.tint);
+    if !ok {
+        bail!("a color value is out of range");
+    }
+    Ok(())
+}
+
+/// Projects live in one folder each: `project.json`, `history/` for undo and `exports/`.
+#[derive(Clone, Debug)]
+pub struct Store {
+    pub dir: PathBuf,
+}
+
+const HISTORY: usize = 200;
+
+impl Store {
+    pub fn folder(&self, name: &str) -> Result<PathBuf> {
+        let bad = name.trim().is_empty()
+            || name.len() > 100
+            || name.starts_with('.')
+            || name.ends_with(['.', ' '])
+            || name.chars().any(|c| c.is_control() || "/\\:*?\"<>|".contains(c));
+        if bad {
+            bail!("{name:?} cannot be used as a project name");
+        }
+        Ok(self.dir.join(name))
+    }
+
+    pub fn list(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().join("project.json").is_file())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        names
+    }
+
+    pub fn load(&self, name: &str) -> Result<Project> {
+        let path = self.folder(name)?.join("project.json");
+        let raw = std::fs::read(&path).map_err(|_| anyhow!("there is no project {name:?}; existing: {:?}", self.list()))?;
+        serde_json::from_slice(&raw).with_context(|| format!("{} is damaged", path.display()))
+    }
+
+    pub fn create(&self, p: &Project) -> Result<()> {
+        let dir = self.folder(&p.name)?;
+        if dir.join("project.json").exists() {
+            bail!("a project named {:?} already exists", p.name);
+        }
+        std::fs::create_dir_all(dir.join("history"))?;
+        write_json(&dir.join("project.json"), p)
+    }
+
+    /// Saves an edit and keeps the version before it for undo.
+    pub fn save(&self, p: &mut Project) -> Result<()> {
+        let dir = self.folder(&p.name)?;
+        let current = dir.join("project.json");
+        let history = dir.join("history");
+        std::fs::create_dir_all(&history)?;
+        std::fs::copy(&current, history.join(format!("{:08}.json", p.revision)))?;
+        let steps = steps(&history);
+        for old in steps.iter().take(steps.len().saturating_sub(HISTORY)) {
+            let _ = std::fs::remove_file(old);
+        }
+        p.revision += 1;
+        write_json(&current, p)
+    }
+
+    pub fn undo(&self, name: &str) -> Result<Project> {
+        let dir = self.folder(name)?;
+        let last = steps(&dir.join("history")).pop().ok_or_else(|| anyhow!("there is nothing to undo"))?;
+        let p: Project = serde_json::from_slice(&std::fs::read(&last)?)?;
+        write_json(&dir.join("project.json"), &p)?;
+        std::fs::remove_file(last)?;
+        Ok(p)
+    }
+}
+
+fn steps(history: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(history).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    v.retain(|p| p.extension().is_some_and(|e| e == "json"));
+    v.sort();
+    v
+}
+
+/// Writes beside the target and renames, so a crash cannot leave half a project.
+fn write_json(path: &Path, p: &Project) -> Result<()> {
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(p)?)?;
+    std::fs::rename(&tmp, path).with_context(|| format!("could not save {}", path.display()))
+}
+
+pub fn parse_srt(text: &str) -> Result<Vec<Cue>> {
+    let time = |s: &str| -> Option<f64> {
+        let s = s.trim().replace(',', ".");
+        s.split(':').try_fold(0.0, |total, part| part.parse::<f64>().ok().map(|v| total * 60.0 + v))
+    };
+    let clean = text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+    let mut cues = Vec::new();
+    for block in clean.split("\n\n") {
+        let mut lines = block.lines().skip_while(|l| !l.contains("-->"));
+        let Some(head) = lines.next() else { continue };
+        let (a, b) = head.split_once("-->").unwrap();
+        let (Some(start), Some(end)) = (time(a), time(b.split_whitespace().next().unwrap_or(""))) else {
+            bail!("bad subtitle time: {head}");
+        };
+        let text = lines.collect::<Vec<_>>().join("\n").trim().to_string();
+        if !text.is_empty() && end > start {
+            cues.push(Cue { start, end, text });
+        }
+    }
+    Ok(cues)
+}

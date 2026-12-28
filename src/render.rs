@@ -1,0 +1,513 @@
+//! Turning a project into pictures: decoding, framing, transitions, overlays, text and the export.
+
+use crate::audio;
+use crate::ff;
+use crate::grade::Grade;
+use crate::media::{self, MediaInfo};
+use crate::model::{Clip, Fit, Place, Placed, Project, TransitionKind};
+use crate::text::{self, Layer, Style, Typesetter};
+use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+
+/// Kills the child if the owner goes away early.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+struct Decoder {
+    child: Running,
+    out: std::process::ChildStdout,
+    /// Index of the frame in `frame`; -1 before the first one.
+    at: i64,
+    frame: Vec<u16>,
+    ended: bool,
+    name: String,
+}
+
+impl Decoder {
+    /// Starts at output frame `first` of a clip, already scaled to `w` x `h`.
+    fn open(p: &Project, c: &Clip, info: &MediaInfo, file: &Path, w: usize, h: usize, first: i64) -> Result<Self> {
+        let begin = c.start + p.seconds(first) * c.speed;
+        let matrix = if info.matrix_known { "" } else { ":in_color_matrix=bt709" };
+        let filter = format!(
+            "setpts=(PTS-STARTPTS)/{:.8},fps={}/{}:start_time=0,scale={w}:{h}:flags=bicubic+accurate_rnd{matrix}:out_range=pc,format=rgb48le",
+            c.speed, p.fps_num, p.fps_den
+        );
+        let mut cmd = ff::ffmpeg()?;
+        cmd.args(["-hwaccel", "auto", "-ss", &format!("{begin:.6}"), "-t", &format!("{:.6}", (c.end - begin).max(0.0) + 0.5), "-i"]);
+        cmd.arg(file);
+        cmd.args(["-map", "0:v:0", "-an", "-vf", &filter, "-f", "rawvideo", "-pix_fmt", "rgb48le", "-"]);
+        // Nobody reads this pipe while frames flow, and a full one would stall the decoder.
+        cmd.stderr(std::process::Stdio::null());
+        let mut child = cmd.spawn().context("could not start ffmpeg")?;
+        let out = child.stdout.take().unwrap();
+        Ok(Decoder { child: Running(child), out, at: first - 1, frame: vec![0; w * h * 3], ended: false, name: file.display().to_string() })
+    }
+
+    /// Moves forward to `index`. Past the end of the file the last picture stays.
+    fn seek(&mut self, index: i64) -> Result<()> {
+        while self.at < index && !self.ended {
+            let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut self.frame);
+            let mut have = 0;
+            while have < bytes.len() {
+                match self.out.read(&mut bytes[have..])? {
+                    0 => break,
+                    n => have += n,
+                }
+            }
+            if have < bytes.len() {
+                self.ended = true;
+                let status = self.child.0.wait()?;
+                if have > 0 || !status.success() {
+                    bail!("decoding {} stopped early", self.name);
+                }
+                break;
+            }
+            self.at += 1;
+        }
+        Ok(())
+    }
+}
+
+struct Source {
+    info: MediaInfo,
+    file: PathBuf,
+    dw: usize,
+    dh: usize,
+    zoom_max: f64,
+    grade: Option<Arc<Grade>>,
+    decoder: Option<Decoder>,
+}
+
+struct Cached {
+    from: i64,
+    to: i64,
+    fade: i64,
+    layer: Layer,
+}
+
+pub struct Renderer {
+    p: Project,
+    pub w: usize,
+    pub h: usize,
+    layout: Vec<Placed>,
+    total: i64,
+    proxies: bool,
+    sources: HashMap<u32, Source>,
+    text: Vec<Cached>,
+}
+
+fn even(v: f64) -> usize {
+    ((v / 2.0).round() as usize).max(1) * 2
+}
+
+impl Renderer {
+    /// `max_height` renders a smaller picture for previews; `proxies` reads the camera's LRF files.
+    pub fn new(project: &Project, max_side: Option<u32>, proxies: bool) -> Result<Self> {
+        let p = project.clone();
+        let short = p.width.min(p.height);
+        let k = max_side.map_or(1.0, |m| (m as f64 / short as f64).min(1.0));
+        let (w, h) = (even(p.width as f64 * k), even(p.height as f64 * k));
+        let layout = p.layout();
+        let total = p.total_frames();
+        if total == 0 {
+            bail!("the project has no clips yet");
+        }
+        let mut setter = Typesetter::new();
+        let mut text = Vec::new();
+        let side = w.min(h) as f64;
+        for t in &p.titles {
+            let style = Style {
+                text: &t.text,
+                place: t.place,
+                size: (side * t.size / 100.0) as f32,
+                color: text::parse_color(&t.color).unwrap_or([255; 3]),
+                bold: t.bold,
+                background: t.background,
+                font: t.font.as_deref(),
+            };
+            let from = p.frames(t.at);
+            let layer = setter.draw(&style, w as u32, h as u32);
+            text.push(Cached { from, to: from + p.frames(t.duration).max(1), fade: p.frames(t.fade), layer });
+        }
+        for c in &p.subtitles {
+            let style = Style {
+                text: &c.text,
+                place: Place::Bottom,
+                size: (side * 0.05) as f32,
+                color: [255; 3],
+                bold: true,
+                background: false,
+                font: None,
+            };
+            let layer = setter.draw(&style, w as u32, h as u32);
+            text.push(Cached { from: p.frames(c.start), to: p.frames(c.end), fade: 0, layer });
+        }
+        Ok(Renderer { p, w, h, layout, total, proxies, sources: HashMap::new(), text })
+    }
+
+    pub fn total(&self) -> i64 {
+        self.total
+    }
+
+    fn prepare(&mut self, c: &Clip, rw: usize, rh: usize) -> Result<()> {
+        if self.sources.contains_key(&c.id) {
+            return Ok(());
+        }
+        let info = media::probe(&c.file)?;
+        if !info.has_video {
+            bail!("{} has no picture", c.file.display());
+        }
+        let file = if self.proxies { info.proxy.clone() } else { None }.unwrap_or_else(|| c.file.clone());
+        let (sx, sy) = (rw as f64 / info.width as f64, rh as f64 / info.height as f64);
+        let base = if c.fit == Fit::Fill { sx.max(sy) } else { sx.min(sy) };
+        let zoom_max = c.zoom.max(c.zoom_end);
+        let (dw, dh) = (even(info.width as f64 * base * zoom_max), even(info.height as f64 * base * zoom_max));
+        let grade = Grade::new(c.lut.as_deref(), &c.color)?.map(Arc::new);
+        self.sources.insert(c.id, Source { info, file, dw, dh, zoom_max, grade, decoder: None });
+        Ok(())
+    }
+
+    /// One graded clip picture, `rw` x `rh`.
+    fn picture(&mut self, c: &Clip, index: i64, len: i64, rw: usize, rh: usize) -> Result<Vec<u16>> {
+        self.prepare(c, rw, rh)?;
+        let s = self.sources.get_mut(&c.id).unwrap();
+        let far = s.decoder.as_ref().is_none_or(|d| index < d.at || index > d.at + 90);
+        if far {
+            s.decoder = Some(Decoder::open(&self.p, c, &s.info, &s.file, s.dw, s.dh, index)?);
+        }
+        let d = s.decoder.as_mut().unwrap();
+        d.seek(index)?;
+        let src = &d.frame;
+        let part = if len > 1 { index as f64 / (len - 1) as f64 } else { 0.0 };
+        // Ease in and out, so a push-in does not start with a jolt.
+        let part = part * part * (3.0 - 2.0 * part);
+        let step = s.zoom_max / (c.zoom + (c.zoom_end - c.zoom) * part);
+        let mut out = vec![0u16; rw * rh * 3];
+        if c.fit == Fit::Blur {
+            blurred_fill(src, s.dw, s.dh, &mut out, rw, rh);
+        }
+        place(src, s.dw, s.dh, &mut out, rw, rh, step, c.focus_x, c.focus_y);
+        if let Some(g) = &s.grade {
+            g.apply(&mut out);
+        }
+        Ok(out)
+    }
+
+    /// The finished picture at a timeline frame, 16-bit RGB.
+    pub fn frame(&mut self, n: i64) -> Result<Vec<u16>> {
+        let n = n.clamp(0, self.total - 1);
+        let (w, h) = (self.w, self.h);
+        let active: Vec<Placed> = self.layout.iter().copied().filter(|l| n >= l.start && n < l.start + l.len).collect();
+        let overlays: Vec<_> = self
+            .p
+            .overlays
+            .iter()
+            .map(|o| (o.clone(), self.p.frames(o.at), self.p.clip_len(&o.clip)))
+            .filter(|(_, at, len)| n >= *at && n < at + len)
+            .collect();
+        let keep: Vec<u32> = active.iter().map(|l| self.p.clips[l.index].id).chain(overlays.iter().map(|o| o.0.clip.id)).collect();
+        self.sources.retain(|id, _| keep.contains(id));
+
+        let mut out: Option<Vec<u16>> = None;
+        for l in active {
+            let c = self.p.clips[l.index].clone();
+            let i = n - l.start;
+            let mut pic = self.picture(&c, i, l.len, w, h)?;
+            dim(&mut pic, fade(i, l.len, self.p.frames(c.fade_in), self.p.frames(c.fade_out)));
+            out = Some(match (out, c.transition) {
+                (Some(prev), Some(t)) => join(t.kind, &prev, &pic, w, (i + 1) as f32 / (l.overlap + 1) as f32),
+                _ => pic,
+            });
+        }
+        let mut out = out.unwrap_or_else(|| vec![0; w * h * 3]);
+
+        for (o, at, len) in overlays {
+            let [x, y, rw, rh] = o.rect;
+            let (x, y) = ((x * w as f64).round() as usize, (y * h as f64).round() as usize);
+            let (rw, rh) = (even(rw * w as f64).min(w - x.min(w)), even(rh * h as f64).min(h - y.min(h)));
+            if rw == 0 || rh == 0 {
+                continue;
+            }
+            let pic = self.picture(&o.clip, n - at, len, rw, rh)?;
+            let a = fade(n - at, len, self.p.frames(o.clip.fade_in), self.p.frames(o.clip.fade_out));
+            for r in 0..rh {
+                let to = &mut out[((y + r) * w + x) * 3..][..rw * 3];
+                for (d, s) in to.iter_mut().zip(&pic[r * rw * 3..][..rw * 3]) {
+                    *d = (*d as f32 + (*s as f32 - *d as f32) * a) as u16;
+                }
+            }
+        }
+        for t in self.text.iter().filter(|t| n >= t.from && n < t.to) {
+            t.layer.blend(&mut out, w, fade(n - t.from, t.to - t.from, t.fade, t.fade));
+        }
+        Ok(out)
+    }
+}
+
+fn fade(i: i64, len: i64, fin: i64, fout: i64) -> f32 {
+    let up = if fin > 0 { (i as f32 + 0.5) / fin as f32 } else { 1.0 };
+    let down = if fout > 0 { ((len - i) as f32 - 0.5) / fout as f32 } else { 1.0 };
+    up.min(down).clamp(0.0, 1.0)
+}
+
+fn dim(px: &mut [u16], k: f32) {
+    if k < 1.0 {
+        px.par_iter_mut().with_min_len(1 << 14).for_each(|v| *v = (*v as f32 * k) as u16);
+    }
+}
+
+/// Draws `src` centred on the focus point. `step` is source pixels per output pixel.
+#[allow(clippy::too_many_arguments)]
+fn place(src: &[u16], sw: usize, sh: usize, out: &mut [u16], w: usize, h: usize, step: f64, fx: f64, fy: f64) {
+    let origin = |size: usize, room: usize, focus: f64| {
+        let slack = size as f64 - room as f64 * step;
+        slack * if slack > 0.0 { focus } else { 0.5 }
+    };
+    let (ox, oy) = (origin(sw, w, fx), origin(sh, h, fy));
+    if (step - 1.0).abs() < 1e-9 {
+        let (ox, oy) = (ox.round() as i64, oy.round() as i64);
+        let (from, to) = ((-ox).clamp(0, w as i64), (sw as i64 - ox).clamp(0, w as i64));
+        out.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+            let sy = y as i64 + oy;
+            if sy >= 0 && sy < sh as i64 && to > from {
+                let a = (sy as usize * sw + (from + ox) as usize) * 3;
+                row[from as usize * 3..to as usize * 3].copy_from_slice(&src[a..a + (to - from) as usize * 3]);
+            }
+        });
+        return;
+    }
+    // Column positions are the same on every row.
+    let xs: Vec<(usize, usize, f32, bool)> = (0..w)
+        .map(|x| {
+            let s = ox + (x as f64 + 0.5) * step - 0.5;
+            let inside = s > -0.5 && s < sw as f64 - 0.5;
+            let s = s.clamp(0.0, (sw - 1) as f64);
+            (s as usize, (s as usize + 1).min(sw - 1), s.fract() as f32, inside)
+        })
+        .collect();
+    out.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+        let s = oy + (y as f64 + 0.5) * step - 0.5;
+        if s <= -0.5 || s >= sh as f64 - 0.5 {
+            return;
+        }
+        let s = s.clamp(0.0, (sh - 1) as f64);
+        let (a, b, fy) = (s as usize * sw, (s as usize + 1).min(sh - 1) * sw, s.fract() as f32);
+        for (px, &(x0, x1, fx, inside)) in row.as_chunks_mut::<3>().0.iter_mut().zip(&xs) {
+            if !inside {
+                continue;
+            }
+            for c in 0..3 {
+                let at = |line: usize, x: usize| src[(line + x) * 3 + c] as f32;
+                let top = at(a, x0) + (at(a, x1) - at(a, x0)) * fx;
+                let low = at(b, x0) + (at(b, x1) - at(b, x0)) * fx;
+                px[c] = (top + (low - top) * fy + 0.5) as u16;
+            }
+        }
+    });
+}
+
+/// A dark, soft, frame-filling copy of the picture. Made tiny first, so the blur costs nothing.
+fn blurred_fill(src: &[u16], sw: usize, sh: usize, out: &mut [u16], w: usize, h: usize) {
+    let (tw, th) = ((w / 24).max(8), (h / 24).max(8));
+    let step = (sw as f64 / w as f64).min(sh as f64 / h as f64) * w as f64 / tw as f64;
+    let mut tiny = vec![0u16; tw * th * 3];
+    // Averaging a few samples per cell keeps fine detail from flickering.
+    for y in 0..th {
+        for x in 0..tw {
+            let mut sum = [0u32; 3];
+            for k in 0..16 {
+                let at = |i: usize, sub: usize, n: usize, size: usize| {
+                    let s = size as f64 / 2.0 + (i as f64 + (sub as f64 + 0.5) / 4.0 - n as f64 / 2.0) * step;
+                    s.clamp(0.0, (size - 1) as f64) as usize
+                };
+                let i = (at(y, k / 4, th, sh) * sw + at(x, k % 4, tw, sw)) * 3;
+                (0..3).for_each(|c| sum[c] += src[i + c] as u32);
+            }
+            (0..3).for_each(|c| tiny[(y * tw + x) * 3 + c] = (sum[c] / 16 * 6 / 10) as u16);
+        }
+    }
+    for _ in 0..2 {
+        let t = tiny.clone();
+        for y in 0..th {
+            for x in 0..tw {
+                for c in 0..3 {
+                    let mut sum = 0u32;
+                    for (dy, dx) in (0..9).map(|k| (k / 3, k % 3)) {
+                        let yy = (y + dy).saturating_sub(1).min(th - 1);
+                        let xx = (x + dx).saturating_sub(1).min(tw - 1);
+                        sum += t[(yy * tw + xx) * 3 + c] as u32;
+                    }
+                    tiny[(y * tw + x) * 3 + c] = (sum / 9) as u16;
+                }
+            }
+        }
+    }
+    let k = (tw as f64 / w as f64).min(th as f64 / h as f64);
+    place(&tiny, tw, th, out, w, h, k, 0.5, 0.5);
+}
+
+fn join(kind: TransitionKind, a: &[u16], b: &[u16], w: usize, t: f32) -> Vec<u16> {
+    let mut out = vec![0u16; a.len()];
+    let soft = t * t * (3.0 - 2.0 * t);
+    out.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+        let (a, b) = (&a[y * w * 3..][..w * 3], &b[y * w * 3..][..w * 3]);
+        match kind {
+            TransitionKind::Dissolve => {
+                for ((o, a), b) in row.iter_mut().zip(a).zip(b) {
+                    *o = (*a as f32 + (*b as f32 - *a as f32) * t) as u16;
+                }
+            }
+            TransitionKind::DipBlack => {
+                let (from, k) = if t < 0.5 { (a, 1.0 - 2.0 * t) } else { (b, 2.0 * t - 1.0) };
+                for (o, v) in row.iter_mut().zip(from) {
+                    *o = (*v as f32 * k) as u16;
+                }
+            }
+            TransitionKind::Wipe => {
+                // The edge is a tenth of the frame wide and starts and ends outside it.
+                let edge = soft * 1.1;
+                for x in 0..w {
+                    let k = ((edge - x as f32 / w as f32) / 0.1).clamp(0.0, 1.0);
+                    for i in x * 3..x * 3 + 3 {
+                        row[i] = (a[i] as f32 + (b[i] as f32 - a[i] as f32) * k) as u16;
+                    }
+                }
+            }
+            TransitionKind::Slide => {
+                let cut = w - (soft * w as f32) as usize;
+                row[..cut * 3].copy_from_slice(&a[(w - cut) * 3..]);
+                row[cut * 3..].copy_from_slice(&b[..(w - cut) * 3]);
+            }
+        }
+    });
+    out
+}
+
+/// 8-bit JPEG of a 16-bit picture.
+pub fn to_rgb8(px: &[u16]) -> Vec<u8> {
+    px.iter().map(|v| ((*v as u32 + 128) / 257) as u8).collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Encoder {
+    X264,
+    X265,
+    Gpu,
+}
+
+pub struct Export {
+    pub draft: bool,
+    pub encoder: Encoder,
+}
+
+/// The first hardware H.264 encoder that really works on this computer.
+fn hardware() -> Option<&'static [&'static str]> {
+    const TRY: &[&[&str]] = if cfg!(target_os = "macos") {
+        &[&["-c:v", "h264_videotoolbox", "-q:v", "70"]]
+    } else {
+        &[
+            &["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0"],
+            &["-c:v", "h264_qsv", "-global_quality", "19"],
+            &["-c:v", "h264_amf", "-rc", "cqp", "-qp_i", "19", "-qp_p", "21"],
+        ]
+    };
+    TRY.iter().copied().find(|args| {
+        let Ok(mut c) = ff::ffmpeg() else { return false };
+        c.args(["-f", "lavfi", "-i", "color=s=640x360:d=0.2"]).args(*args).args(["-pix_fmt", "yuv420p", "-f", "null", "-"]);
+        ff::run(c, "test").is_ok()
+    })
+}
+
+/// Renders the whole project to `out`. Writes to a temporary name first, so `out` is only ever complete.
+pub fn export(p: &Project, e: &Export, out: &Path, done: &AtomicI64, stop: &AtomicBool) -> Result<String> {
+    let mut r = Renderer::new(p, e.draft.then_some(540), e.draft)?;
+    let mix = audio::mix(p)?;
+    let sound = out.with_extension("sound.tmp");
+    let part = out.with_extension("part.mp4");
+    let result = (|| -> Result<String> {
+        std::fs::write(&sound, bytemuck::cast_slice(&mix.samples))?;
+        let mut c = ff::ffmpeg()?;
+        c.args(["-y", "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", &format!("{}x{}", r.w, r.h)]);
+        c.args(["-r", &format!("{}/{}", p.fps_num, p.fps_den), "-i", "pipe:0"]);
+        c.args(["-f", "f32le", "-ar", "48000", "-ac", "2", "-i"]).arg(&sound);
+        c.args(["-map", "0:v", "-map", "1:a"]);
+        c.args(["-vf", "scale=flags=bicubic+accurate_rnd:out_color_matrix=bt709:out_range=tv,format=yuv420p"]);
+        let video: &[&str] = match e.encoder {
+            _ if e.draft => &["-c:v", "libx264", "-preset", "veryfast", "-crf", "24"],
+            Encoder::X264 => &["-c:v", "libx264", "-preset", "medium", "-crf", "18"],
+            Encoder::X265 => &["-c:v", "libx265", "-preset", "medium", "-crf", "20", "-tag:v", "hvc1", "-x265-params", "log-level=error"],
+            Encoder::Gpu => hardware().context("no working graphics-card encoder was found on this computer; use codec h264")?,
+        };
+        c.args(video).args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]);
+        c.args(["-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart"]).arg(&part);
+        // -nostdin only stops ffmpeg from reading keys; the pictures still arrive on this pipe.
+        c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null());
+        let mut child = Running(c.spawn().context("could not start ffmpeg")?);
+        let mut pipe = child.0.stdin.take().unwrap();
+        let mut errors = child.0.stderr.take().unwrap();
+        let log = std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = errors.read_to_string(&mut s);
+            s
+        });
+        // Pictures are made on this thread while a second one feeds the encoder.
+        let (send, receive) = std::sync::mpsc::sync_channel::<Vec<u16>>(3);
+        let writer = std::thread::spawn(move || -> std::io::Result<()> {
+            for f in receive {
+                pipe.write_all(bytemuck::cast_slice(&f))?;
+            }
+            Ok(())
+        });
+        let mut failed = None;
+        for n in 0..r.total() {
+            if stop.load(Ordering::Relaxed) {
+                failed = Some(anyhow::anyhow!("cancelled"));
+                break;
+            }
+            match r.frame(n) {
+                Ok(f) => {
+                    if send.send(f).is_err() {
+                        break; // the encoder stopped; its own message follows
+                    }
+                    done.store(n + 1, Ordering::Relaxed);
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+        }
+        drop(send);
+        if let Some(e) = failed {
+            let _ = child.0.kill();
+            let _ = writer.join();
+            return Err(e);
+        }
+        let wrote = writer.join().expect("writer thread");
+        let status = child.0.wait()?;
+        let log = log.join().unwrap_or_default();
+        if !status.success() || wrote.is_err() {
+            bail!("the encoder failed: {}", ff::tail(&log));
+        }
+        std::fs::rename(&part, out)?;
+        Ok(match mix.lufs {
+            Some(l) => format!("{}x{}, {:.2}s, {l:.1} LUFS", r.w, r.h, p.seconds(r.total())),
+            None => format!("{}x{}, {:.2}s, silent", r.w, r.h, p.seconds(r.total())),
+        })
+    })();
+    let _ = std::fs::remove_file(&sound);
+    let _ = std::fs::remove_file(&part);
+    result
+}
