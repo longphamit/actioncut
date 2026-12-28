@@ -388,14 +388,16 @@ impl Relay {
         }
     }
 
-    /// The engine only ends with code 0 after making sure that no call has begun, so what it was given
-    /// last can be asked again. After any other end nobody knows how far a call came: it is never repeated.
+    /// A call may have finished editing before its response reached the relay. Never send an
+    /// unanswered call to a second engine, even after a clean idle exit; its outcome is unknown.
     fn ended(&mut self, code: Option<i32>) {
         let was_ready = self.engine.take().is_some_and(|e| e.ready);
         if code != Some(0) || !was_ready {
             return self.fail("the ActionCut video engine stopped unexpectedly. A change may or may not have been made: read the project with get_project before trying again");
         }
-        self.pending.iter_mut().for_each(|p| p.sent = false);
+        for id in uncertain_calls(&mut self.pending) {
+            refuse(&id, -32603, "the ActionCut video engine closed before its answer arrived. A change may or may not have been made: read the project with get_project before trying again");
+        }
         if self.pending.iter().any(|p| p.tries >= 2) {
             return self.fail("the ActionCut video engine closed twice before it could begin this");
         }
@@ -408,5 +410,33 @@ impl Relay {
         for p in std::mem::take(&mut self.pending) {
             refuse(&p.id, -32603, why);
         }
+    }
+}
+
+/// Separate calls whose outcome cannot be known from requests safe to send to a new engine.
+fn uncertain_calls(pending: &mut Vec<Pending>) -> Vec<Value> {
+    let mut uncertain = Vec::new();
+    pending.retain_mut(|p| {
+        if p.kind == Kind::Call && p.sent {
+            uncertain.push(p.id.clone());
+            false
+        } else {
+            p.sent = false;
+            true
+        }
+    });
+    uncertain
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_exit_never_repeats_a_sent_call_without_its_answer() {
+        let pending = |id, kind, sent| Pending { id: json!(id), kind, line: vec![], tries: 1, sent };
+        let mut requests = vec![pending(1, Kind::Call, true), pending(2, Kind::Call, false), pending(3, Kind::Tools, true)];
+        assert_eq!(uncertain_calls(&mut requests), vec![json!(1)]);
+        assert_eq!(requests.iter().map(|p| (&p.id, p.sent)).collect::<Vec<_>>(), vec![(&json!(2), false), (&json!(3), false)]);
     }
 }

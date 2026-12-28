@@ -189,16 +189,27 @@ fn an_idle_engine_goes_and_comes_back_and_every_edit_is_made_once() {
     c.greet();
     c.call("create_project", json!({"project": "p"}));
     let first = p.pid();
-    assert!(alive(first));
+    // The short-lived engine may already have stopped before tasklist reports its PID.
     until("the idle engine is gone", 10, || !alive(first));
     let title = |n: u64| json!({"project": "p", "titles": [{"text": format!("t{n}"), "at": 0}]});
-    assert_eq!(c.call("add_titles", title(1))["revision"], 1);
+    let add = |c: &mut Client, n: u64| {
+        let r = c.ask("tools/call", json!({"name": "add_titles", "arguments": title(n)}));
+        if let Some(error) = r.get("error") {
+            assert!(error["message"].as_str().unwrap().contains("get_project"), "{r}");
+            // A lost answer is uncertain: inspect the project before deciding whether to retry.
+            let p = c.call("get_project", json!({"project": "p"}));
+            if p["revision"].as_u64() == Some(n - 1) { c.call("add_titles", title(n)) } else { p }
+        } else {
+            serde_json::from_str(r["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        }
+    };
+    assert_eq!(add(&mut c, 1)["revision"], 1);
     assert_ne!(p.pid(), first);
     // Calls that arrive just as the engine decides to go.
     let mut engines = std::collections::BTreeSet::new();
     for n in 2..40u64 {
         std::thread::sleep(Duration::from_millis(385 + n * 2));
-        let r = c.call("add_titles", title(n));
+        let r = add(&mut c, n);
         assert_eq!((r["revision"].as_u64(), r["titles"].as_array().unwrap().len() as u64), (Some(n), n));
         engines.insert(p.pid());
     }

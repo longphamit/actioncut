@@ -25,6 +25,8 @@ Dùng với agent khác (Claude Code, Codex, Gemini CLI), khai báo MCP server d
 
 `actioncut-mcp` là file rất nhỏ mà ứng dụng của agent giữ mở để chờ lệnh. Phần xử lý video (`actioncut`, đặt cùng thư mục) chỉ chạy khi agent gọi công cụ, rồi tự tắt sau 30 giây không có việc. Video đang xuất vẫn chạy tới cùng, kể cả khi bạn đóng ứng dụng của agent.
 
+Nếu kết nối bị ngắt đúng lúc đang sửa và chưa nhận được kết quả, agent sẽ nhận cảnh báo và cần đọc lại project trước khi thử lại. ActionCut không tự lặp lệnh khi không chắc lệnh đã hoàn thành hay chưa.
+
 Tự build (cần [Rust](https://rustup.rs)): `cargo install --path . --locked`. Nếu macOS chặn file có sẵn, hãy dùng cách này.
 
 ## Quay bằng Action 5 Pro

@@ -88,13 +88,15 @@ người --> app/, edit.rs -------------------------------------+
 - MCP chỉ đọc file trong các thư mục được phép. Đường dẫn mới từ agent phải đi qua phần kiểm tra có sẵn trong `mcp.rs`.
 - `actioncut mcp` và `actioncut-mcp` dùng stdout cho giao thức. Không `println!` trong phần đó.
 - Mở ứng dụng của agent không được kéo theo engine. `actioncut-mcp` chỉ dùng std và serde_json, không dùng thư viện `actioncut`, để luôn nhỏ.
-- Engine chỉ thoát với mã 0 khi chắc chắn chưa bắt đầu lệnh nào (`Busy` trong `mcp.rs`), vì `actioncut-mcp` sẽ gửi lại lệnh sau mã 0. Việc chậm phải chạy qua `blocking` để được tính là đang bận. Sau mã khác thì không bao giờ gửi lại, để không sửa hai lần.
+- Engine chỉ thoát khi không còn việc đang chạy (`Busy` trong `mcp.rs`); việc chậm phải chạy qua `blocking` để được tính là đang bận. Relay không tự gửi lại lệnh đã gửi mà chưa nhận được câu trả lời, kể cả engine thoát mã 0: lệnh có thể đã sửa project. Báo lỗi để agent đọc lại project trước khi quyết định thử lại.
 - Bộ cài phải chạy được khi Claude đang mở: file `.exe` mới thêm vào thì dùng `Put` và `TakeOut` trong `replace.nsh`.
 - Trong cửa sổ, việc chậm (đọc file, FFmpeg) chạy ở luồng khác. Kéo chuột chỉ sửa bản đang hiện, thả chuột mới lưu một bước.
 - Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
 
-## Trạng thái (28/12/2026, bản 0.3.0)
+## Trạng thái (28/12/2026, bản 0.3.1)
+
+Bản 0.3.1: đã chạy toàn bộ `cargo test` trên Windows với FFmpeg cài sẵn: 42 test qua, gồm relay, tự tắt khi rảnh và xuất tiếp khi agent đóng. Đã thử riêng macro cài đặt trong thư mục tạm với 5 file giả lập đang chạy: thay được file mới mà tiến trình cũ vẫn chạy. Chưa chạy bộ cài thật lên bản cài của người dùng trong lượt này. Relay báo kết quả không chắc chắn thay vì tự lặp lệnh đã gửi khi engine đóng trước khi câu trả lời đến.
 
 Nhánh dashboard: đã thêm trang dự án, xoá mềm và chọn tỷ lệ theo video đầu tiên / 16:9 / 9:16; đã chạy test phần lõi và pipeline FFmpeg trên Windows. Chưa thử footage Action 4 thật hay thao tác đầy đủ trên cửa sổ mới.
 
