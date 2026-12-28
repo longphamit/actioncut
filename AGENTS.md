@@ -96,7 +96,7 @@ người --> app/, edit.rs -------------------------------------+
 
 ## Trạng thái (28/12/2026, bản 0.3.1)
 
-Bản 0.3.1: đã chạy toàn bộ `cargo test` trên Windows với FFmpeg cài sẵn: 42 test qua, gồm relay, tự tắt khi rảnh và xuất tiếp khi agent đóng. Đã thử riêng macro cài đặt trong thư mục tạm với 5 file giả lập đang chạy: thay được file mới mà tiến trình cũ vẫn chạy. Chưa chạy bộ cài thật lên bản cài của người dùng trong lượt này. Relay báo kết quả không chắc chắn thay vì tự lặp lệnh đã gửi khi engine đóng trước khi câu trả lời đến.
+Bản 0.3.1: đã chạy toàn bộ `cargo test` trên Windows với FFmpeg cài sẵn: 42 test qua, gồm relay, tự tắt khi rảnh và xuất tiếp khi agent đóng. Bản release build thành công và `actioncut selftest` qua 3/3. Đã thử riêng macro cài đặt trong thư mục tạm với 5 file giả lập đang chạy: thay được file mới mà tiến trình cũ vẫn chạy. Chưa chạy bộ cài thật lên bản cài của người dùng trong lượt này. Relay báo kết quả không chắc chắn thay vì tự lặp lệnh đã gửi khi engine đóng trước khi câu trả lời đến.
 
 Nhánh dashboard: đã thêm trang dự án, xoá mềm và chọn tỷ lệ theo video đầu tiên / 16:9 / 9:16; đã chạy test phần lõi và pipeline FFmpeg trên Windows. Chưa thử footage Action 4 thật hay thao tác đầy đủ trên cửa sổ mới.
 
