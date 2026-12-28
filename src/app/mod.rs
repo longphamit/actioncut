@@ -82,13 +82,16 @@ pub struct App {
     export_codec: usize,
     exporting: Option<Exporting>,
     message: Option<(String, bool, Instant)>,
+    /// See [`run`]; with the number of frames drawn so far.
+    ready: Option<(PathBuf, u32)>,
+    ready_file: Option<PathBuf>,
 }
 
 const SHAPES: [(&str, u32, u32); 4] =
     [("Ngang 4K (3840x2160)", 3840, 2160), ("Ngang Full HD (1920x1080)", 1920, 1080), ("Dọc (1080x1920)", 1080, 1920), ("Vuông (1080x1080)", 1080, 1080)];
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext, projects: PathBuf, videos: PathBuf) -> Self {
+    pub fn new(cc: &eframe::CreationContext, projects: PathBuf, videos: PathBuf, ready: Option<PathBuf>) -> Self {
         style(&cc.egui_ctx);
         let memory: Memory =
             memory_file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -126,6 +129,8 @@ impl App {
             export_codec: 0,
             exporting: None,
             message: None,
+            ready: ready.clone().map(|f| (f, 0)),
+            ready_file: ready,
         };
         for f in app.folders.clone() {
             app.loader.ask(Job::Scan(f));
@@ -1073,6 +1078,16 @@ fn style(ctx: &egui::Context) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // By the third frame, the first ones have been shown.
+        if let Some((file, frames)) = &mut self.ready {
+            *frames += 1;
+            if *frames < 3 {
+                ctx.request_repaint();
+            } else {
+                let _ = std::fs::write(file, "");
+                self.ready = None;
+            }
+        }
         self.collect(&ctx);
         self.player.tick();
         self.watch();
@@ -1114,19 +1129,22 @@ impl eframe::App for App {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+        if let Some(f) = &self.ready_file {
+            let _ = std::fs::write(f, CLOSED);
+        }
     }
 }
 
-pub fn run(projects: PathBuf, videos: PathBuf) -> Result<()> {
-    let start = |renderer| {
-        let options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_title("ActionCut").with_inner_size([1360.0, 820.0]).with_min_inner_size([1000.0, 620.0]),
-            renderer,
-            ..Default::default()
-        };
-        let (projects, videos) = (projects.clone(), videos.clone());
-        eframe::run_native("ActionCut", options, Box::new(move |cc| Ok(Box::new(App::new(cc, projects, videos)))))
+/// What the ready file holds once the person has closed the window.
+pub const CLOSED: &str = "closed";
+
+/// `ready` is a file to create once the window has drawn, which tells the parent that it works.
+pub fn run(projects: PathBuf, videos: PathBuf, glow: bool, ready: Option<PathBuf>) -> Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_title("ActionCut").with_inner_size([1280.0, 680.0]).with_min_inner_size([960.0, 560.0]).with_maximized(true),
+        renderer: if glow { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
+        ..Default::default()
     };
-    // Some graphics drivers handle only one of the two.
-    start(eframe::Renderer::Wgpu).or_else(|first| start(eframe::Renderer::Glow).map_err(|second| anyhow::anyhow!("{first}; {second}")))
+    let start = move |cc: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, _> { Ok(Box::new(App::new(cc, projects, videos, ready))) };
+    eframe::run_native("ActionCut", options, Box::new(start)).map_err(|e| anyhow::anyhow!("{e}"))
 }

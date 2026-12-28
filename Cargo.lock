@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "actioncut"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -25,6 +25,7 @@ dependencies = [
  "ebur128",
  "eframe",
  "image",
+ "log",
  "rayon",
  "rfd",
  "rmcp",
