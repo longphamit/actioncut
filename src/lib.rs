@@ -2,6 +2,7 @@
 pub mod app;
 pub mod activity;
 pub mod audio;
+pub mod camera;
 pub mod detail;
 pub mod edit;
 pub mod ff;

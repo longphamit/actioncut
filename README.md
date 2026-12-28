@@ -37,6 +37,8 @@ Tự build (cần [Rust](https://rustup.rs)): `cargo install --path . --locked`.
 
 ## Agent làm được gì
 
+Tìm camera DJI qua Bluetooth đang thử nghiệm: trong thư viện mở “Camera DJI (thử nghiệm)” và bấm “Tìm camera”, hoặc agent gọi `discover_cameras`. Danh sách dựa trên tên Bluetooth, có thể bỏ sót hoặc nhận nhầm thiết bị. Tính năng này chưa ghép đôi, chưa kết nối Wi-Fi và chưa tải được video; chưa thử với camera thật. Trên macOS cần cấp quyền Bluetooth khi hệ thống yêu cầu.
+
 | Việc | Công cụ |
 |---|---|
 | Xem footage | `list_media`, `view_media`, `analyze_media`, `read_video`, `measure` |

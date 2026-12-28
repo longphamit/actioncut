@@ -167,6 +167,7 @@ fn opening_an_app_starts_no_engine_once_the_cache_is_there() {
     assert_eq!(hello["capabilities"]["tools"]["listChanged"], true);
     let tools = c.ask("tools/list", json!({}))["result"].clone();
     assert!(tools["tools"].as_array().unwrap().len() > 20);
+    assert!(tools["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "discover_cameras"));
     drop(c);
     // The engine makes the projects folder as it starts, so without the folder none has.
     until("the engine is gone", 10, || std::fs::remove_dir_all(p.at("projects")).is_ok());

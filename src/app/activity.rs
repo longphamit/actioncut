@@ -100,6 +100,7 @@ fn headline(e: &Entry, p: &Project) -> String {
     let of = || file().unwrap_or_else(|| "bản dựng".into());
     let at = e.at.map(|t| format!(" ở {}", super::time_text(t))).unwrap_or_default();
     match e.tool.as_str() {
+        "discover_cameras" => "Tìm camera qua Bluetooth".into(),
         "list_media" => "Xem danh sách video".into(),
         "list_projects" => "Xem danh sách dự án".into(),
         "view_media" => format!("Xem hình trong {}{at}", of()),

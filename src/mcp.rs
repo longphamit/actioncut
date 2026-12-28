@@ -766,6 +766,11 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 
 #[tool_router]
 impl Server {
+    #[tool(description = "Scan for nearby Bluetooth devices named DJI or Osmo. Experimental discovery only: this does not pair, connect to Wi-Fi, or download camera files. A name is not proof of camera compatibility.", annotations(read_only_hint = true))]
+    async fn discover_cameras(&self, _: Parameters<NoArgs>) -> Reply {
+        reply(blocking(move || Ok(json!({"candidates": crate::camera::discover()?, "connected": false, "file_transfer_available": false}))).await)
+    }
+
     #[tool(description = "Check that ActionCut is ready: FFmpeg, readable folders, where projects are kept.", annotations(read_only_hint = true))]
     async fn status(&self, _: Parameters<NoArgs>) -> Reply {
         let s = &self.shared;
@@ -1425,7 +1430,7 @@ impl Server {
 fn edits(tool: &str) -> bool {
     !matches!(
         tool,
-        "status" | "list_projects" | "delete_project" | "list_media" | "view_media" | "analyze_media" | "create_project" | "get_project" | "preview" | "measure" | "compare" | "read_video" | "render" | "render_status" | "cancel_render"
+        "status" | "discover_cameras" | "list_projects" | "delete_project" | "list_media" | "view_media" | "analyze_media" | "create_project" | "get_project" | "preview" | "measure" | "compare" | "read_video" | "render" | "render_status" | "cancel_render"
     )
 }
 

@@ -76,6 +76,8 @@ pub struct App {
     pending_size: Option<(String, PathBuf)>,
     thumbs: HashMap<(PathBuf, u32), Option<egui::TextureHandle>>,
     loader: Loader,
+    camera_scanning: bool,
+    camera_result: Option<Result<Vec<crate::camera::Candidate>, String>>,
     player: Player,
     picture: Option<egui::TextureHandle>,
 
@@ -133,6 +135,8 @@ impl App {
             pending_size: None,
             thumbs: HashMap::new(),
             loader: Loader::new(&cc.egui_ctx),
+            camera_scanning: false,
+            camera_result: None,
             player: Player::new(&cc.egui_ctx),
             picture: None,
             watching: Watching::default(),
@@ -417,6 +421,10 @@ impl App {
     fn collect(&mut self, ctx: &egui::Context) {
         while let Ok(d) = self.loader.done.try_recv() {
             match d {
+                Done::Cameras(result) => {
+                    self.camera_scanning = false;
+                    self.camera_result = Some(result);
+                }
                 Done::Files(dir, found) => {
                     let own = self.store.dir.clone();
                     self.files.retain(|f| !f.starts_with(&dir));
@@ -640,6 +648,22 @@ impl App {
                 && let Some(d) = rfd::FileDialog::new().pick_folder()
             {
                 self.import(d);
+            }
+        });
+        egui::CollapsingHeader::new("Camera DJI (thử nghiệm)").show(ui, |ui| {
+            ui.label("Tìm thiết bị Bluetooth gần đây. Kết nối và tải video qua Wi-Fi đang phát triển.");
+            if ui.add_enabled(!self.camera_scanning, egui::Button::new("Tìm camera")).clicked() {
+                self.camera_scanning = true;
+                self.camera_result = None;
+                self.loader.ask_again(Job::Cameras);
+            }
+            if self.camera_scanning { ui.label("Đang tìm Bluetooth..."); }
+            if let Some(result) = &self.camera_result {
+                match result {
+                    Ok(items) if items.is_empty() => { ui.label("Không tìm thấy thiết bị DJI/Osmo. Bật camera và Bluetooth rồi thử lại."); }
+                    Ok(items) => for item in items { ui.label(&item.name); },
+                    Err(e) => { ui.label(format!("Không thể tìm Bluetooth: {e}")); }
+                }
             }
         });
         ui.separator();

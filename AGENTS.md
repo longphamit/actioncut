@@ -61,7 +61,7 @@ người --> app/, edit.rs -------------------------------------+
 | `src/text.rs` | Vẽ chữ |
 | `src/look.rs` | Ảnh tổng hợp và phân tích clip cho agent xem, ảnh thu nhỏ |
 | `src/media.rs`, `src/ff.rs` | Đọc thông tin file, tìm proxy `.LRF`; tìm và chạy FFmpeg |
-| `src/mcp.rs` | 28 công cụ MCP |
+| `src/mcp.rs` | Các công cụ MCP |
 | `src/bin/actioncut-mcp.rs` | File nhỏ mà ứng dụng của agent giữ mở: trả lời lời chào và danh sách công cụ từ cache, bật engine khi có lệnh |
 | `src/renders.rs` | Ghi lại từng lần xuất video (`.renders/` cạnh các project) để tiến trình khác hỏi hoặc dừng được |
 | `src/activity.rs` | Nhật ký việc agent làm (`activity.jsonl` cạnh các project) để cửa sổ hiện ra |
@@ -96,6 +96,8 @@ người --> app/, edit.rs -------------------------------------+
 
 ## Trạng thái (28/12/2026, bản 0.3.1)
 
+Đang thử nghiệm tìm thiết bị DJI/Osmo qua Bluetooth trên Windows và macOS, trong thư viện và MCP `discover_cameras`. Chỉ nhận diện theo tên quảng bá; chưa ghép đôi, kết nối Wi-Fi hay tải file, chưa thử với camera thật. Không coi kết quả quét là xác nhận tương thích. Trên Windows, `cargo test` qua 43 test; chưa mở thử cửa sổ theo yêu cầu chủ dự án, chưa build bộ cài cho phần thử nghiệm này, chưa thử trên macOS.
+
 Bản 0.3.1: đã chạy toàn bộ `cargo test` trên Windows với FFmpeg cài sẵn: 42 test qua, gồm relay, tự tắt khi rảnh và xuất tiếp khi agent đóng. Bản release build thành công và `actioncut selftest` qua 3/3. Đã thử riêng macro cài đặt trong thư mục tạm với 5 file giả lập đang chạy: thay được file mới mà tiến trình cũ vẫn chạy. Chưa chạy bộ cài thật lên bản cài của người dùng trong lượt này. Relay báo kết quả không chắc chắn thay vì tự lặp lệnh đã gửi khi engine đóng trước khi câu trả lời đến.
 
 Nhánh dashboard: đã thêm trang dự án, xoá mềm và chọn tỷ lệ theo video đầu tiên / 16:9 / 9:16; đã chạy test phần lõi và pipeline FFmpeg trên Windows. Chưa thử footage Action 4 thật hay thao tác đầy đủ trên cửa sổ mới.
@@ -115,6 +117,8 @@ Mới thử trên Linux với video giả lập: kéo thả, cắt, tách, undo,
 Chưa thử: tiếng phát ra loa, footage thật từ Action 5 Pro, xuất bằng card đồ hoạ, mọi thứ trên Mac.
 
 ## Việc còn lại
+
+0. Hoàn thiện ghép đôi DJI, kết nối Wi-Fi, duyệt và tải file về máy; thử thật với Action 4 và Action 5 Pro trên Windows/macOS. Giữ video gốc, không gửi ra ngoài máy.
 
 1. Xem và bấm thử bảng hoạt động của agent, so trước/sau, cân trắng, đường cong ở 1366x768; thử cân trắng trên footage thật.
 2. Thử kéo thả, phát tiếng và xuất video trên Windows, rồi sửa lỗi gặp phải.

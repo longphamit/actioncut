@@ -29,7 +29,10 @@ rfd = { version = "0.18", optional = true }
 rmcp = { version = "3.17", default-features = false, features = ["server", "macros", "base64", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "time"] }
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+btleplug = "0.13.7"
 
 [dev-dependencies]
 anyhow = "1"

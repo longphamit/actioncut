@@ -12,6 +12,7 @@ pub const THUMB: usize = 160;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Job {
+    Cameras,
     Scan(PathBuf),
     Probe(PathBuf),
     /// Time in tenths of a second.
@@ -19,6 +20,7 @@ pub enum Job {
 }
 
 pub enum Done {
+    Cameras(Result<Vec<crate::camera::Candidate>, String>),
     Files(PathBuf, Vec<PathBuf>),
     Info(PathBuf, Result<MediaInfo, String>),
     Thumb(PathBuf, u32, Option<egui::ColorImage>),
@@ -69,6 +71,7 @@ fn work(queue: Queue, send: Sender<Done>, ctx: egui::Context) {
             }
         };
         let done = match job {
+            Job::Cameras => Done::Cameras(crate::camera::discover().map_err(|e| format!("{e:#}"))),
             Job::Scan(dir) => {
                 let mut files = Vec::new();
                 let _ = media::scan(&dir, 4, &mut files);
