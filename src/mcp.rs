@@ -108,9 +108,18 @@ struct ProjectArgs {
     project: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+struct SizeArgs {
+    project: String,
+    /// auto follows the first video; hd is 16:9; vertical is 9:16.
+    preset: Preset,
+}
+
 #[derive(Deserialize, JsonSchema, Clone, Copy)]
 #[serde(rename_all = "snake_case")]
 enum Preset {
+    /// Use the dimensions of the first main-track video.
+    Auto,
     /// 3840x2160
     Uhd,
     /// 1920x1080
@@ -125,7 +134,7 @@ enum Preset {
 struct CreateArgs {
     /// Name of the new project; also its folder name.
     project: String,
-    preset: Preset,
+    preset: Option<Preset>,
     /// Frames per second: 24, 25, 30, 50, 60, or 23.976, 29.97, 59.94. Use the footage's own rate, or lower. Default 30.
     fps: Option<f64>,
     /// Loudness of the finished sound in LUFS. Default -14 (YouTube). 0 leaves the sound as mixed.
@@ -185,6 +194,10 @@ struct Settings {
     denoise: Option<f64>,
     /// Sharpening, 0 to 2, after color. 0.3 to 0.7 looks natural; look closely for halos.
     sharpen: Option<f64>,
+    /// Original ActionCut look: none, cinematic, warm, cool, vintage, vibrant, black_white.
+    look: Option<ColorLook>,
+    /// Look intensity from 0 to 1; independent of manual color and the input LUT.
+    look_strength: Option<f32>,
     /// How the previous clip changes into this one. Duration 0 makes a plain cut.
     transition: Option<Transition>,
     /// Fade from black (and silence), seconds.
@@ -432,6 +445,8 @@ struct RenderArgs {
     project: String,
     quality: Quality,
     codec: Option<Codec>,
+    /// Final output's shorter side: 720, 1080, 1440 or 2160. Omit for project size; not used for drafts.
+    resolution: Option<u32>,
     /// File name without folder or extension. Default the project name and the time. Never overwrites.
     name: Option<String>,
 }
@@ -553,7 +568,7 @@ impl Shared {
 
     fn apply(&self, c: &mut Clip, s: Settings) -> Result<()> {
         macro_rules! set { ($($f:ident),*) => { $(if let Some(v) = s.$f { c.$f = v; })* } }
-        set!(speed, volume_db, mute, fit, focus_x, focus_y, denoise, sharpen, fade_in, fade_out);
+        set!(speed, volume_db, mute, fit, focus_x, focus_y, look, look_strength, denoise, sharpen, fade_in, fade_out);
         macro_rules! part { ($name:ident: $($f:ident),*) => { if let Some(n) = s.$name { $(if let Some(v) = n.$f { c.$name.$f = v; })* } } }
         part!(color: exposure, contrast, saturation, temperature, tint, highlights, shadows);
         part!(curves: all, red, green, blue);
@@ -655,6 +670,8 @@ fn describe(p: &Project) -> Value {
         put("curves", c.curves != Curves::default(), short(json!(c.curves)));
         put("denoise", c.denoise != 0.0, json!(c.denoise));
         put("sharpen", c.sharpen != 0.0, json!(c.sharpen));
+        put("look", c.look != ColorLook::None, json!(c.look));
+        put("look_strength", c.look != ColorLook::None || c.look_strength != 1.0, short(json!(c.look_strength)));
         put("transition", c.transition.is_some(), json!(c.transition));
         put("fade_in", c.fade_in != 0.0, json!(c.fade_in));
         put("fade_out", c.fade_out != 0.0, json!(c.fade_out));
@@ -673,7 +690,7 @@ fn describe(p: &Project) -> Value {
         })
         .collect();
     json!({
-        "project": p.name, "revision": p.revision, "size": [p.width, p.height], "fps": round(p.fps()),
+        "project": p.name, "revision": p.revision, "size": [p.width, p.height], "auto_size_pending": p.auto_size, "fps": round(p.fps()),
         "duration": round(p.seconds(p.total_frames())), "target_lufs": p.target_lufs,
         "clips": clips, "overlays": overlays, "titles": p.titles, "music": p.music, "subtitles": p.subtitles.len(),
     })
@@ -775,13 +792,16 @@ impl Server {
     #[tool(description = "Start a new, empty project.")]
     async fn create_project(&self, Parameters(a): Parameters<CreateArgs>) -> Reply {
         reply((|| {
-            let (w, h) = match a.preset {
+            let preset = a.preset.unwrap_or(Preset::Auto);
+            let (w, h) = match preset {
+                Preset::Auto => (1920, 1080),
                 Preset::Uhd => (3840, 2160),
                 Preset::Hd => (1920, 1080),
                 Preset::Vertical => (1080, 1920),
                 Preset::Square => (1080, 1080),
             };
             let mut p = Project::new(&a.project, w, h, frame_rate(a.fps.unwrap_or(30.0))?);
+            p.auto_size = matches!(preset, Preset::Auto);
             if let Some(l) = a.target_lufs {
                 if l != 0.0 && !(-36.0..=-6.0).contains(&l) {
                     bail!("target_lufs must be 0 or between -36 and -6");
@@ -798,6 +818,42 @@ impl Server {
         reply(self.shared.store.load(&a.project).map(|p| describe(&p)))
     }
 
+    #[tool(description = "List projects available for editing.", annotations(read_only_hint = true))]
+    async fn list_projects(&self, _: Parameters<NoArgs>) -> Reply {
+        reply(Ok(json!({"projects": self.shared.store.list()})))
+    }
+
+    #[tool(description = "Set project framing. Auto uses the first main-track video's dimensions, or waits for one.")]
+    async fn set_project_size(&self, Parameters(a): Parameters<SizeArgs>) -> Reply {
+        let s = self.shared.clone();
+        reply(blocking(move || {
+            s.change(&a.project, |p| {
+                match a.preset {
+                    Preset::Auto => {
+                        if let Some(c) = p.clips.first() {
+                            let path = c.file.to_str().context("video path is not valid UTF-8")?;
+                            let info = media::probe(&s.allowed(path)?)?;
+                            if info.width < 2 || info.height < 2 { bail!("video dimensions are unavailable"); }
+                            p.width = info.width & !1;
+                            p.height = info.height & !1;
+                            p.auto_size = false;
+                        } else { p.auto_size = true; }
+                    }
+                    Preset::Hd => { p.width = 1920; p.height = 1080; p.auto_size = false; }
+                    Preset::Vertical => { p.width = 1080; p.height = 1920; p.auto_size = false; }
+                    Preset::Uhd => { p.width = 3840; p.height = 2160; p.auto_size = false; }
+                    Preset::Square => { p.width = 1080; p.height = 1080; p.auto_size = false; }
+                }
+                Ok(Value::Null)
+            })
+        }).await)
+    }
+
+    #[tool(description = "Remove a project from the list while preserving its files and exports for recovery.")]
+    async fn delete_project(&self, Parameters(a): Parameters<ProjectArgs>) -> Reply {
+        reply(self.shared.store.remove(&a.project).map(|()| json!({"project": a.project, "removed": true})))
+    }
+
     #[tool(description = "Add clips to the main track, in the order given.")]
     async fn add_clips(&self, Parameters(a): Parameters<AddClipsArgs>) -> Reply {
         let s = self.shared.clone();
@@ -807,6 +863,10 @@ impl Server {
                     let mut at = a.before.map_or(Ok(p.clips.len()), |id| p.clip_index(id))?;
                     for n in a.clips {
                         let c = s.clip(p, n)?;
+                        if p.auto_size && p.clips.is_empty() {
+                            let info = media::probe(&c.file)?;
+                            p.size_from_first_video(info.width, info.height);
+                        }
                         p.clips.insert(at, c);
                         at += 1;
                     }
@@ -1183,11 +1243,15 @@ impl Server {
 
     fn start_render(&self, a: RenderArgs) -> Result<Value> {
         let s = &self.shared;
-        let p = s.store.load(&a.project)?;
+        let mut p = s.store.load(&a.project)?;
         if p.clips.is_empty() {
             bail!("the project has no clips yet");
         }
         let draft = a.quality == Quality::Draft;
+        if let Some(short) = a.resolution {
+            if draft { bail!("resolution can only be set for final renders"); }
+            (p.width, p.height) = render::output_size(p.width, p.height, short)?;
+        }
         let stem = a.name.unwrap_or_else(|| format!("{}{}", a.project, if draft { " draft" } else { "" }));
         s.store.folder(&stem).map_err(|_| anyhow!("{stem:?} cannot be used as a file name"))?;
         let dir = s.store.folder(&a.project)?.join("exports");
@@ -1270,7 +1334,7 @@ impl Server {
 fn edits(tool: &str) -> bool {
     !matches!(
         tool,
-        "status" | "list_media" | "view_media" | "analyze_media" | "create_project" | "get_project" | "preview" | "measure" | "compare" | "read_video" | "render" | "render_status" | "cancel_render"
+        "status" | "list_projects" | "delete_project" | "list_media" | "view_media" | "analyze_media" | "create_project" | "get_project" | "preview" | "measure" | "compare" | "read_video" | "render" | "render_status" | "cancel_render"
     )
 }
 

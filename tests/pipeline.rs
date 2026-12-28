@@ -70,6 +70,24 @@ fn transitions_overlap_and_shorten_the_edit() {
 }
 
 #[test]
+fn selected_export_resolution_preserves_orientation_and_project_size() {
+    assert_eq!(actioncut::render::output_size(1920, 1080, 720).unwrap(), (1280, 720));
+    assert_eq!(actioncut::render::output_size(720, 1280, 1080).unwrap(), (1080, 1920));
+    assert_eq!(actioncut::render::output_size(1920, 1080, 2160).unwrap(), (3840, 2160));
+    assert!(actioncut::render::output_size(1920, 1080, 999).is_err());
+    let dir = tempfile::tempdir().unwrap();
+    let source = counter(dir.path(), "source.mp4", 30, 1);
+    let original = project(vec![clip(1, &source, 0.0, 0.1, 1.0)], 30);
+    let mut output = original.clone();
+    (output.width, output.height) = actioncut::render::output_size(output.width, output.height, 720).unwrap();
+    let file = dir.path().join("720p.mp4");
+    export(&output, &Export { draft: false, encoder: Encoder::X264 }, &file, &AtomicI64::new(0), &AtomicBool::new(false)).unwrap();
+    let info = media::probe(&file).unwrap();
+    assert_eq!((info.width, info.height), (1280, 720));
+    assert_eq!((original.width, original.height), (320, 180));
+}
+
+#[test]
 fn split_plays_the_same_and_undo_restores() {
     let dir = tempfile::tempdir().unwrap();
     let a = counter(dir.path(), "a.mp4", 30, 3);
@@ -150,12 +168,14 @@ fn an_updated_renderer_shows_what_a_new_one_would() {
     let mut p = project(vec![clip(1, &a, 0.0, 1.0, 1.0), clip(2, &a, 1.0, 2.0, 1.0)], 30);
     let mut r = Renderer::new(&p, None, false).unwrap();
     r.frame(10).unwrap();
-    let changes: [fn(&mut Project); 5] = [
+    let changes: [fn(&mut Project); 7] = [
         |p| p.clips[0].color.exposure = 1.0,
         |p| p.clips[0].start = 0.2,
         |p| p.clips[0].zoom = 1.5,
         |p| p.clips.swap(0, 1),
         |p| p.clips[0].color = Color::default(),
+        |p| p.clips[0].look = ColorLook::Cinematic,
+        |p| p.clips[0].look_strength = 0.4,
     ];
     for (i, change) in changes.iter().enumerate() {
         change(&mut p);

@@ -176,7 +176,7 @@ impl Renderer {
                 if reading(old) != reading(new) {
                     continue;
                 }
-                if (&old.lut, old.color, &old.curves) != (&new.lut, new.color, &new.curves) {
+                if (&old.lut, old.color, old.look, old.look_strength, &old.curves) != (&new.lut, new.color, new.look, new.look_strength, &new.curves) {
                     s.grade = Grade::new(new)?.map(Arc::new);
                 }
                 s.clip = (*new).clone();
@@ -447,6 +447,20 @@ pub enum Encoder {
 pub struct Export {
     pub draft: bool,
     pub encoder: Encoder,
+}
+
+/// Scale the shorter side to a chosen output size while preserving the project aspect ratio.
+pub fn output_size(width: u32, height: u32, short: u32) -> Result<(u32, u32)> {
+    if width == 0 || height == 0 || ![720, 1080, 1440, 2160].contains(&short) {
+        bail!("invalid export resolution");
+    }
+    let base = width.min(height) as u64;
+    let scale = |side: u32| ((side as u64 * short as u64 + base) / (2 * base)) * 2;
+    let (w, h) = (scale(width), scale(height));
+    if w < 2 || h < 2 || w > 16384 || h > 16384 {
+        bail!("export dimensions exceed the supported size");
+    }
+    Ok((w as u32, h as u32))
 }
 
 /// The first hardware H.264 encoder that really works on this computer.

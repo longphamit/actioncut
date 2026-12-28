@@ -70,7 +70,24 @@ impl Default for Color {
     }
 }
 
+/// Built-in looks are independent of the clip's manual corrections and input LUT.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorLook {
+    #[default]
+    None,
+    Cinematic,
+    Warm,
+    Cool,
+    Vintage,
+    Vibrant,
+    BlackWhite,
+}
+
 fn one() -> f64 {
+    1.0
+}
+fn one_f32() -> f32 {
     1.0
 }
 fn half() -> f64 {
@@ -114,6 +131,10 @@ pub struct Clip {
     #[serde(default)]
     pub sharpen: f64,
     #[serde(default)]
+    pub look: ColorLook,
+    #[serde(default = "one_f32")]
+    pub look_strength: f32,
+    #[serde(default)]
     pub transition: Option<Transition>,
     #[serde(default)]
     pub fade_in: f64,
@@ -142,6 +163,8 @@ impl Clip {
             curves: Curves::default(),
             denoise: 0.0,
             sharpen: 0.0,
+            look: ColorLook::None,
+            look_strength: 1.0,
             transition: None,
             fade_in: 0.0,
             fade_out: 0.0,
@@ -151,6 +174,7 @@ impl Clip {
     /// Takes away everything that changes color or detail.
     pub fn uncorrect(&mut self) {
         let plain = Clip::new(self.id, PathBuf::new(), 0.0);
+        (self.look, self.look_strength) = (plain.look, plain.look_strength);
         (self.lut, self.color, self.curves, self.denoise, self.sharpen) = (None, plain.color, plain.curves, plain.denoise, plain.sharpen);
     }
 }
@@ -228,6 +252,9 @@ pub struct Project {
     pub name: String,
     pub width: u32,
     pub height: u32,
+    /// Use the first main-track video's dimensions when it is added.
+    #[serde(default)]
+    pub auto_size: bool,
     pub fps_num: u32,
     pub fps_den: u32,
     pub next_id: u32,
@@ -257,6 +284,7 @@ impl Project {
             name: name.into(),
             width,
             height,
+            auto_size: false,
             fps_num: fps.0,
             fps_den: fps.1,
             next_id: 1,
@@ -271,6 +299,14 @@ impl Project {
 
     pub fn fps(&self) -> f64 {
         self.fps_num as f64 / self.fps_den as f64
+    }
+
+    pub fn size_from_first_video(&mut self, width: u32, height: u32) {
+        if self.auto_size && self.clips.is_empty() && width > 0 && height > 0 {
+            self.width = width.max(2) & !1;
+            self.height = height.max(2) & !1;
+            self.auto_size = false;
+        }
     }
 
     pub fn frames(&self, seconds: f64) -> i64 {
@@ -404,6 +440,9 @@ pub fn check_clip(c: &Clip, duration: f64) -> Result<()> {
             bail!("a curve takes at most 16 points [input, output], from 0 to 1, with the inputs rising");
         }
     }
+    if !(c.look_strength.is_finite() && (0.0..=1.0).contains(&c.look_strength)) {
+        bail!("look_strength must be between 0 and 1");
+    }
     Ok(())
 }
 
@@ -448,11 +487,28 @@ impl Store {
 
     pub fn create(&self, p: &Project) -> Result<()> {
         let dir = self.folder(&p.name)?;
-        if dir.join("project.json").exists() {
+        if dir.join("project.json").exists() || dir.join("project.deleted.json").exists() {
             bail!("a project named {:?} already exists", p.name);
         }
         std::fs::create_dir_all(dir.join("history"))?;
         write_json(&dir.join("project.json"), p)
+    }
+
+    /// Hide a project without deleting its history, exports or source media.
+    pub fn remove(&self, name: &str) -> Result<()> {
+        let dir = self.folder(name)?;
+        let root = dunce::canonicalize(&self.dir)?;
+        let actual = dunce::canonicalize(&dir)?;
+        if actual.parent() != Some(root.as_path()) {
+            bail!("project folder is outside the projects directory");
+        }
+        let _turn = self.lock(name)?;
+        let archived = dir.join("project.deleted.json");
+        if archived.exists() {
+            bail!("a deleted project with this name already exists");
+        }
+        std::fs::rename(dir.join("project.json"), archived)?;
+        Ok(())
     }
 
     /// Loads the newest version, changes it and saves it. The window and the agent's server are separate
@@ -571,4 +627,76 @@ pub fn parse_srt(text: &str) -> Result<Vec<Cue>> {
         }
     }
     Ok(cues)
+}
+
+#[cfg(test)]
+mod project_tests {
+    use super::*;
+
+    #[test]
+    fn looks_open_old_clips_and_undo_without_changing_lut_or_manual_color() {
+        let old: Clip = serde_json::from_value(serde_json::json!({"id": 1, "file": "old.mp4", "start": 0.0, "end": 1.0})).unwrap();
+        assert_eq!((old.look, old.look_strength), (ColorLook::None, 1.0));
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store { dir: dir.path().to_path_buf() };
+        let mut p = Project::new("look", 1920, 1080, (30, 1));
+        let mut c = old;
+        c.lut = Some("input.cube".into());
+        c.color.exposure = 0.4;
+        p.clips.push(c);
+        store.create(&p).unwrap();
+        let (changed, ()) = store.change("look", |p| {
+            p.clips[0].look = ColorLook::Warm;
+            p.clips[0].look_strength = 0.5;
+            Ok(())
+        }).unwrap();
+        assert_eq!(changed.clips[0].lut, p.clips[0].lut);
+        assert_eq!(changed.clips[0].color, p.clips[0].color);
+        assert_eq!(store.undo("look").unwrap(), p);
+        assert_eq!(store.redo("look").unwrap(), changed);
+    }
+
+    #[test]
+    fn automatic_size_is_set_once_and_undoable() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store { dir: dir.path().to_path_buf() };
+        let mut p = Project::new("test", 1920, 1080, (30, 1));
+        p.auto_size = true;
+        store.create(&p).unwrap();
+        let (p, ()) = store.change("test", |p| {
+            p.size_from_first_video(1080, 1920);
+            p.clips.push(Clip::new(1, "source.mp4".into(), 1.0));
+            Ok(())
+        }).unwrap();
+        assert_eq!((p.width, p.height, p.auto_size), (1080, 1920, false));
+        let old = store.undo("test").unwrap();
+        assert!(old.auto_size && old.clips.is_empty());
+        assert_eq!((store.redo("test").unwrap().width, store.load("test").unwrap().height), (1080, 1920));
+    }
+
+    #[test]
+    fn old_project_keeps_its_explicit_size() {
+        let p = Project::new("old", 1920, 1080, (30, 1));
+        let mut json = serde_json::to_value(p).unwrap();
+        json.as_object_mut().unwrap().remove("auto_size");
+        let mut old: Project = serde_json::from_value(json).unwrap();
+        old.size_from_first_video(1080, 1920);
+        assert_eq!((old.width, old.height), (1920, 1080));
+    }
+
+    #[test]
+    fn removed_project_keeps_its_files_and_cannot_be_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store { dir: dir.path().to_path_buf() };
+        let p = Project::new("test", 1920, 1080, (30, 1));
+        store.create(&p).unwrap();
+        let project = store.folder("test").unwrap();
+        std::fs::create_dir(project.join("exports")).unwrap();
+        std::fs::write(project.join("exports").join("video.mp4"), b"video").unwrap();
+        store.remove("test").unwrap();
+        assert!(store.list().is_empty());
+        assert!(project.join("project.deleted.json").is_file());
+        assert_eq!(std::fs::read(project.join("exports").join("video.mp4")).unwrap(), b"video");
+        assert!(store.create(&p).is_err());
+    }
 }

@@ -5,6 +5,13 @@ use crate::model::*;
 /// Shortest clip a drag can leave, seconds.
 const SHORTEST: f64 = 0.1;
 
+/// The topmost main-track clip at the playhead, including during a transition.
+pub fn clip_at_frame(p: &Project, frame: i64) -> Option<u32> {
+    p.layout().into_iter().rev()
+        .find(|span| frame >= span.start && frame < span.start + span.len)
+        .map(|span| p.clips[span.index].id)
+}
+
 /// Where a clip dropped at a timeline position goes: before the first clip whose middle is to the right.
 pub fn insert_index(p: &Project, at: f64, moving: Option<u32>) -> usize {
     let mut index = 0;
@@ -108,6 +115,15 @@ mod tests {
         let i = insert_index(&p, 0.2, Some(1));
         reorder(&mut p, 1, i);
         assert_eq!(order(&p), [1, 2, 3]);
+    }
+
+    #[test]
+    fn playhead_finds_current_clip_and_prefers_incoming_during_transition() {
+        let mut p = project();
+        p.clips[1].transition = Some(Transition { kind: TransitionKind::Dissolve, duration: 0.5 });
+        assert_eq!(clip_at_frame(&p, 0), Some(1));
+        assert_eq!(clip_at_frame(&p, 45), Some(2));
+        assert_eq!(clip_at_frame(&p, p.total_frames()), None);
     }
 
     #[test]

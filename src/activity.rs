@@ -139,7 +139,7 @@ impl Reader {
 pub fn changes(a: &Project, b: &Project) -> Vec<Change> {
     let mut out = Vec::new();
     let (va, vb) = (json!(a), json!(b));
-    for k in ["width", "height", "fps_num", "fps_den", "target_lufs"] {
+    for k in ["width", "height", "auto_size", "fps_num", "fps_den", "target_lufs"] {
         if va[k] != vb[k] {
             out.push(Change { id: None, field: k.into(), from: va[k].clone(), to: vb[k].clone() });
         }
