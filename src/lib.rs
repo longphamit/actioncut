@@ -8,6 +8,7 @@ pub mod edit;
 pub mod ff;
 pub mod grade;
 pub mod look;
+pub mod looks;
 pub mod mcp;
 pub mod measure;
 pub mod media;

@@ -43,7 +43,9 @@ Tự build (cần [Rust](https://rustup.rs)): `cargo install --path . --locked`.
 
 File được kiểm tra trước khi nạp. Có lỗi thì không nạp phần nào và ActionCut liệt kê mọi lỗi, bấm **Chép lỗi để gửi cho AI** để nhờ sửa. Nhập từ Trang chủ tạo một project mới, không đè project cũ; nhập trong một project đang mở thì thêm vào danh sách **Bản chỉnh sửa** của project đó. Nếu AI chỉ ghi tên file, ActionCut tìm trong thư viện, nên hãy thêm thư mục chứa video trước. Mẫu đầy đủ: [src/plan.md](src/plan.md).
 
-**Có nhiều phương án:** chọn nhiều bản chỉnh sửa cùng lúc, hoặc nhập thêm trong Thư viện của dự án. Mỗi file là một phương án dựng. Tích một file để xem và dùng nó, file kia tự bỏ tích; cả timeline lẫn các thông số bên phải đổi theo. Bỏ tích thì về phần dựng trước khi nhập file, hoặc video gốc với thông số mặc định nếu dự án bắt đầu từ bản chỉnh sửa. Chỉnh sửa trong từng phương án được giữ lại khi đổi qua đổi lại. Nút 📊 cạnh tên mỗi file mở chi tiết: file đó cắt đoạn nào, tăng giảm màu bao nhiêu, thêm chữ, nhạc, chuyển cảnh gì. Tab **Mã JSON** ở đó cho xem và sửa trực tiếp nội dung; ActionCut kiểm tra rồi mới lưu, có lỗi thì giữ nguyên bản cũ. File trên máy không đổi. Nút 🗑 bỏ file khỏi dự án, file trên máy vẫn còn.
+**Có nhiều phương án:** chọn nhiều bản chỉnh sửa cùng lúc, hoặc nhập thêm trong Thư viện của dự án. Mỗi file là một phương án dựng. Tích một file để xem và dùng nó, file kia tự bỏ tích; cả timeline lẫn các thông số bên phải đổi theo. Bỏ tích thì về phần dựng trước khi nhập file, hoặc video gốc với thông số mặc định nếu dự án bắt đầu từ bản chỉnh sửa. Chỉnh sửa trong từng phương án được giữ lại khi đổi qua đổi lại. Nút 📊 cạnh tên mỗi file mở chi tiết: file đó cắt đoạn nào, tăng giảm màu bao nhiêu, thêm chữ, nhạc, chuyển cảnh gì. Tab **Mã JSON** ở đó cho xem và sửa trực tiếp nội dung; ActionCut kiểm tra rồi mới lưu, có lỗi thì giữ nguyên bản cũ. File trên máy không đổi. Lỡ sửa nhiều quá thì bấm **Đặt lại theo bản chỉnh sửa** ở cột phải, cho mục đang chọn hoặc cho toàn bộ. Nút 🗑 bỏ file khỏi dự án, file trên máy vẫn còn.
+
+**Chỉnh nhiều đoạn cùng lúc:** bấm **Chọn tất cả** (Ctrl+A), hoặc kéo chuột từ chỗ trống trên timeline để khoanh vùng. Ctrl + bấm để thêm bớt từng đoạn, Shift + bấm để chọn một dãy. Đổi số nào ở cột phải thì mọi đoạn đang chọn đổi theo số đó.
 
 Dấu × ở mỗi video bỏ video khỏi thư viện, không xoá file gốc; bấm **Thêm video, ảnh, nhạc** để đưa lại. Nếu không chép được mẫu, bấm **Lưu mẫu** để lưu thành file.
 
@@ -54,12 +56,12 @@ Tìm camera DJI qua Bluetooth đang thử nghiệm: trong thư viện mở “Ca
 | Việc | Công cụ |
 |---|---|
 | Xem footage | `list_media`, `view_media`, `analyze_media`, `read_video`, `measure` |
-| Nạp cả kế hoạch một lần | `plan_format`, `import_plan`, `use_plan` |
+| Nạp cả kế hoạch một lần | `plan_format`, `import_plan`, `use_plan`, `reset_plan` |
 | Dựng | `list_projects`, `create_project`, `get_project`, `set_project_size`, `delete_project`, `add_clips`, `edit_clips`, `white_balance`, `move_clip`, `split_clip`, `remove_items`, `undo`, `redo` |
 | Thêm lớp | `add_overlay` (B-roll, hình trong hình), `add_titles`, `set_subtitles`, `add_music` |
 | Kiểm tra và xuất | `preview`, `compare`, `render`, `render_status`, `cancel_render`, `status` |
 
-`edit_clips` chỉnh được: cắt đầu đuôi, tốc độ, zoom, khung dọc/ngang, LUT, màu, vùng sáng, vùng tối, đường cong, giảm nhiễu, làm nét, bộ lọc `look` và `look_strength` (0–1), âm lượng, chuyển cảnh, fade. Các bộ lọc có `cinematic`, `warm`, `cool`, `vintage`, `vibrant`, `black_white`, hoặc `none` để bỏ bộ lọc. `render` nhận thêm `resolution` (720, 1080, 1440, 2160) cho bản cuối.
+`edit_clips` chỉnh được: cắt đầu đuôi, tốc độ, zoom, khung dọc/ngang, LUT, màu, vùng sáng, vùng tối, đường cong, giảm nhiễu, làm nét, bộ lọc `look` và `look_strength` (0–1), âm lượng, chuyển cảnh, fade. Có hơn hai mươi bộ lọc, gồm 8 kiểu điện ảnh; tên và thông số từng bộ nằm trong `plan_format` và trong mẫu của nút **Chép mẫu cho AI**, `none` để bỏ bộ lọc. `render` nhận thêm `resolution` (720, 1080, 1440, 2160) cho bản cuối.
 
 ## Cách hoạt động
 

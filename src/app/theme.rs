@@ -1,6 +1,6 @@
 //! Colors, corners and spacing of the window, taken from the logo: warm yellow on dark tiles.
 
-use eframe::egui::{self, Button, Color32, CornerRadius, Frame, Margin, RichText, Shadow, Stroke, vec2};
+use eframe::egui::{self, Align, Button, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Shadow, Stroke, vec2};
 
 pub const YELLOW: Color32 = Color32::from_rgb(255, 200, 60);
 /// Behind the panels.
@@ -48,6 +48,28 @@ pub fn apply(s: &mut egui::Style) {
 /// A panel as a rounded tile with a little air around it.
 pub fn tile() -> Frame {
     Frame::NONE.fill(PANEL).corner_radius(10.0).inner_margin(Margin::symmetric(10, 6)).outer_margin(Margin::same(3))
+}
+
+/// A cross that closes something.
+pub fn cross(ui: &mut egui::Ui) -> bool {
+    let (rect, r) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+    let look = ui.style().interact(&r);
+    if r.hovered() {
+        ui.painter().rect_filled(rect, 7.0, look.bg_fill);
+    }
+    let (c, line) = (rect.shrink(8.0), Stroke::new(1.8, look.fg_stroke.color));
+    ui.painter().line_segment([c.left_top(), c.right_bottom()], line);
+    ui.painter().line_segment([c.right_top(), c.left_bottom()], line);
+    r.on_hover_text("Đóng").clicked()
+}
+
+/// The top of a dialog, with a cross in its corner. True when that is clicked.
+pub fn title(ui: &mut egui::Ui, text: &str) -> bool {
+    ui.horizontal(|ui| {
+        ui.heading(text);
+        ui.with_layout(Layout::right_to_left(Align::Center), cross).inner
+    })
+    .inner
 }
 
 /// The button for the most important step on a screen.

@@ -70,19 +70,7 @@ impl Default for Color {
     }
 }
 
-/// Built-in looks are independent of the clip's manual corrections and input LUT.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ColorLook {
-    #[default]
-    None,
-    Cinematic,
-    Warm,
-    Cool,
-    Vintage,
-    Vibrant,
-    BlackWhite,
-}
+pub use crate::looks::ColorLook;
 
 fn one() -> f64 {
     1.0
@@ -274,6 +262,9 @@ pub struct Plan {
     pub titles: Vec<Title>,
     pub music: Vec<Music>,
     pub subtitles: Vec<Cue>,
+    /// The plan as its file had it, to go back to after changes by hand. Missing before 0.3.8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Box<Plan>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -621,6 +612,11 @@ impl Store {
         write_json(&current, &p)?;
         std::fs::remove_file(file)?;
         Ok(p)
+    }
+
+    /// Looks through the kept versions, oldest first.
+    pub fn first<T>(&self, name: &str, f: impl Fn(&Project) -> Option<T>) -> Option<T> {
+        steps(&self.folder(name).ok()?.join("history")).iter().find_map(|s| f(&serde_json::from_slice(&std::fs::read(s).ok()?).ok()?))
     }
 
     /// The version undo would go back to.

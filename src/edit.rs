@@ -76,6 +76,18 @@ pub fn remove(p: &mut Project, id: u32) {
     p.music.retain(|m| m.id != id);
 }
 
+/// Gives a clip what was just changed on another one, and nothing else. Which part of the file each plays is its own.
+/// `join` is false for a clip that has none before it to change over from.
+pub fn carry(before: &Clip, now: &Clip, to: &mut Clip, join: bool) {
+    macro_rules! same { ($($($f:ident).+),*) => { $(if before.$($f).+ != now.$($f).+ { to.$($f).+ = now.$($f).+.clone(); })* } }
+    same!(speed, volume_db, mute, fit, focus_x, focus_y, zoom, zoom_end, lut, denoise, sharpen, look, look_strength, fade_in, fade_out);
+    same!(color.exposure, color.contrast, color.saturation, color.temperature, color.tint, color.highlights, color.shadows);
+    same!(curves.all, curves.red, curves.green, curves.blue);
+    if join {
+        same!(transition);
+    }
+}
+
 /// Copies one item from another version of the same project, wherever it lives. False if it is gone.
 pub fn replace_item(p: &mut Project, from: &Project, id: u32) -> bool {
     macro_rules! copy { ($list:ident, $x:ident => $id:expr) => {
@@ -141,6 +153,19 @@ mod tests {
         assert_eq!(c.end, 5.0);
         trim_end(&mut c, &o, -50.0, 5.0);
         assert!((c.end - 1.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_change_to_one_clip_reaches_the_others_without_their_own_settings() {
+        let before = Clip::new(1, "a".into(), 5.0);
+        let mut now = before.clone();
+        now.color.exposure = 0.5;
+        now.look = ColorLook::Cinematic2;
+        now.transition = Some(Transition { kind: TransitionKind::Wipe, duration: 0.5 });
+        let mut to = Clip { start: 2.0, speed: 0.5, color: Color { contrast: 1.3, ..Color::default() }, ..Clip::new(2, "b".into(), 9.0) };
+        let expected = Clip { look: ColorLook::Cinematic2, color: Color { exposure: 0.5, ..to.color }, ..to.clone() };
+        carry(&before, &now, &mut to, false);
+        assert_eq!(to, expected);
     }
 
     #[test]

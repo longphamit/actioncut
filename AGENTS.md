@@ -57,6 +57,7 @@ người --> app/, edit.rs -------------------------------------+
 | `src/render.rs` | Giải mã, khung hình, chuyển cảnh, lớp trên, chữ, xuất MP4 (`Renderer`, `export`) |
 | `src/audio.rs` | Trộn tiếng 48 kHz, hạ nhạc khi có tiếng, limiter, chuẩn âm lượng |
 | `src/grade.rs` | LUT 3D `.cube` và chỉnh màu trên RGB 16-bit |
+| `src/looks.rs` | Bảng bộ lọc: tên, thông số, hợp với cảnh nào. Thêm bộ lọc chỉ cần thêm một dòng; đừng đổi mã hay số của bộ đã phát hành |
 | `src/detail.rs` | Giảm nhiễu, làm nét |
 | `src/measure.rs` | Đo màu, độ sáng, độ nét, nhiễu; ước lượng cân bằng trắng |
 | `src/text.rs` | Vẽ chữ |
@@ -100,7 +101,9 @@ người --> app/, edit.rs -------------------------------------+
 - Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
 
-## Trạng thái (29/12/2026, bản 0.3.7)
+## Trạng thái (29/12/2026, bản 0.3.8)
+
+Bản 0.3.8: chọn nhiều mục trên timeline (`App::group`, `edit::carry` chỉ chép thông số vừa đổi sang các đoạn khác); đặt lại theo bản đã nhập (`Plan::origin`, `plan::reset`, MCP `reset_plan`; bản nhập trước 0.3.8 thì tìm trong lịch sử undo); bộ lọc gom vào một bảng ở `src/looks.rs`, bảng thông số tự có trong mẫu cho AI; hộp thoại đóng bằng dấu X ở góc trên. Theo ý chủ dự án chưa chạy test nào, chưa mở cửa sổ, chưa nhìn các bộ lọc mới trên footage.
 
 Bản 0.3.7: sửa icon trên nút hiện thành ô vuông. eframe không tự bật phông biểu tượng, nên `Cargo.toml` bật `monochrome_emoji_fonts` của egui; test `every_icon_in_the_window_has_a_glyph` giữ lỗi này không quay lại. Video mà dự án dùng luôn hiện trong thư viện (`used_files`), cả cột trái cuộn được; xem chi tiết và xoá là hai icon trên từng dòng. Với người dùng, gọi file JSON là "bản chỉnh sửa". Xem chi tiết có tab Mã JSON để sửa và lưu (`plan::to_text`, `plan::replace`). Nhãn dán kéo được trên hình, có thanh Cỡ. Tab Kho (nhãn dán, nhạc) đã viết nhưng ẩn khi chưa có thư mục `kho`: chủ dự án để tính sau, chưa tải file nào. Chỉ chạy test của phần vừa sửa, chưa chạy cả bộ và chưa mở cửa sổ.
 

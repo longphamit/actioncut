@@ -117,6 +117,7 @@ fn headline(e: &Entry, p: &Project) -> String {
         "plan_format" => "Xem mẫu bản chỉnh sửa".into(),
         "import_plan" => "Nạp bản chỉnh sửa".into(),
         "use_plan" => "Chọn bản chỉnh sửa để dùng".into(),
+        "reset_plan" => "Đặt lại theo bản chỉnh sửa".into(),
         "delete_project" => "Ẩn project".into(),
         "set_project_size" => "Đổi khung hình".into(),
         "add_clips" => "Thêm clip".into(),

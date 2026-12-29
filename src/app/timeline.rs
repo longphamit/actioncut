@@ -36,6 +36,8 @@ struct Item {
 
 pub enum Drag {
     Seek,
+    /// Drawing a box around items to choose them. Kept in time, as the timeline can scroll meanwhile.
+    Area { from: (f64, f32), moved: bool, keep: Vec<u32> },
     /// Reordering a main clip; nothing changes until it is dropped. `moved` tells it from a click.
     Order { id: u32, moved: bool },
     /// Changing an item in place, from the project as it was when the drag began.
@@ -163,13 +165,41 @@ impl App {
             // Ends typing in a field, so that the shortcut keys work again.
             ui.memory_mut(|m| m.focused().inspect(|id| m.surrender_focus(*id)));
             let what = if p.y < area.top() + RULER { None } else { hit(p) };
+            let (add, up_to) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
             match what {
-                None => {
-                    self.selected = None;
+                None if p.y < area.top() + RULER => {
+                    // Several clips stay chosen while the person looks along the video.
+                    if self.chosen().len() < 2 {
+                        self.selected = None;
+                    }
                     self.drag = Some(Drag::Seek);
                 }
+                None => {
+                    let keep = if add || up_to { self.chosen() } else { vec![] };
+                    self.choose(keep.clone());
+                    self.drag = Some(Drag::Area { from: (t(self, p.x), p.y), moved: false, keep });
+                }
+                Some((_, id, _)) if add => {
+                    let mut ids = self.chosen();
+                    match ids.iter().position(|x| *x == id) {
+                        Some(i) => drop(ids.remove(i)),
+                        None => ids.push(id),
+                    }
+                    self.choose(ids);
+                }
+                Some((Kind::Main, id, _)) if up_to => {
+                    let place = |id: u32| self.p.clips.iter().position(|c| c.id == id);
+                    let to = place(id).unwrap_or(0);
+                    let from = self.selected.and_then(place).unwrap_or(to);
+                    // The one it started from stays first, so that the next click measures from it too.
+                    let mut ids = vec![self.p.clips[from].id];
+                    ids.extend(self.p.clips[from.min(to)..=from.max(to)].iter().map(|c| c.id).filter(|c| *c != ids[0]).collect::<Vec<_>>());
+                    self.choose(ids);
+                }
                 Some((kind, id, part)) => {
-                    self.selected = Some(id);
+                    if !self.is_chosen(id) {
+                        self.choose(vec![id]);
+                    }
                     self.drag = Some(match (kind, part) {
                         (Kind::Main, Part::Body) => Drag::Order { id, moved: false },
                         _ => {
@@ -186,6 +216,19 @@ impl App {
                 Some(Drag::Seek) => {
                     self.seek(self.p.frames(now));
                     self.drag = Some(Drag::Seek);
+                }
+                Some(Drag::Area { from, moved, keep }) => {
+                    let start = pos2(x(self, from.0), from.1);
+                    let moved = moved || start.distance(p) > 5.0;
+                    if moved {
+                        let frame = Rect::from_two_pos(start, p);
+                        let mut ids = keep.clone();
+                        ids.extend(items.iter().filter(|i| i.rect.intersects(frame) && !keep.contains(&i.id)).map(|i| i.id));
+                        self.choose(ids);
+                        clip.rect_filled(frame, 2.0, theme::YELLOW.gamma_multiply(0.15));
+                        clip.rect_stroke(frame, 2.0, Stroke::new(1.0, theme::YELLOW), StrokeKind::Inside);
+                    }
+                    self.drag = Some(Drag::Area { from, moved, keep });
                 }
                 Some(Drag::Order { id, moved }) if moved || (r.dragged() && r.total_drag_delta().is_some_and(|d| d.length() > 6.0)) => {
                     self.mark_insert(&clip, &rows, edit::insert_index(&self.p, now, Some(id)), Some(id), |s| x(self, s));
@@ -215,12 +258,21 @@ impl App {
                             }
                         }
                         // A plain click also moves the playhead there, to see the clip.
-                        Some(p) => self.seek(self.p.frames(t(self, p.x))),
+                        Some(p) => {
+                            self.choose(vec![id]);
+                            self.seek(self.p.frames(t(self, p.x)));
+                        }
                         None => {}
                     }
                 }
-                Some(Drag::Change { id, original, .. }) if *original != self.p => {
-                    self.touched = Some(id);
+                Some(Drag::Change { id, original, .. }) => match *original != self.p {
+                    true => self.touch(&[id]),
+                    false => self.choose(vec![id]),
+                },
+                Some(Drag::Area { moved: false, .. }) => {
+                    if let Some(p) = pointer {
+                        self.seek(self.p.frames(t(self, p.x)));
+                    }
                 }
                 _ => {}
             }
@@ -331,7 +383,7 @@ impl App {
         let at = pos2(body.left().max(view.left()) + 6.0, if i.kind == Kind::Main || i.kind == Kind::Overlay { body.top() + 9.0 } else { body.center().y });
         inside.text(at + vec2(1.0, 1.0), Align2::LEFT_CENTER, &label, font.clone(), Color32::from_black_alpha(200));
         inside.text(at, Align2::LEFT_CENTER, &label, font, Color32::WHITE);
-        let line = if self.selected == Some(i.id) { Stroke::new(2.0, Color32::from_rgb(255, 214, 80)) } else { Stroke::new(1.0, Color32::from_black_alpha(130)) };
+        let line = if self.is_chosen(i.id) { Stroke::new(2.0, Color32::from_rgb(255, 214, 80)) } else { Stroke::new(1.0, Color32::from_black_alpha(130)) };
         paint.rect_stroke(body, 4.0, line, StrokeKind::Inside);
     }
 

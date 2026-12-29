@@ -10,6 +10,7 @@ mod theme;
 mod timeline;
 
 use crate::edit;
+use crate::looks;
 use crate::media::{self, AUDIO_EXT, MediaInfo};
 use crate::model::*;
 use crate::render::{self, Encoder, Export};
@@ -37,6 +38,8 @@ struct Raw {
     saving: bool,
     /// Shown now, rather than the readable list.
     open: bool,
+    /// The person wants to close it with changes that are not saved.
+    leaving: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -78,9 +81,11 @@ pub struct App {
 
     frame: i64,
     selected: Option<u32>,
+    /// Several items chosen together, `selected` among them. Without that one in it, it is out of date and means nothing.
+    group: Vec<u32>,
     drag: Option<Drag>,
-    /// An item changed here that is not in the file yet.
-    touched: Option<u32>,
+    /// Items changed here that are not in the file yet.
+    touched: Vec<u32>,
     scale: f32,
     scroll: f32,
     fit_timeline: bool,
@@ -150,8 +155,9 @@ impl App {
             open: false,
             frame: 0,
             selected: None,
+            group: vec![],
             drag: None,
-            touched: None,
+            touched: vec![],
             scale: 60.0,
             scroll: 0.0,
             fit_timeline: true,
@@ -241,11 +247,62 @@ impl App {
         self.saved = p.clone();
         self.p = p;
         self.list_used();
-        self.touched = None;
+        self.touched.clear();
         self.stamp = self.stamp_now();
-        let known = |id| replace_ids(&self.p).contains(&id);
-        self.selected = self.selected.filter(|id| known(*id));
+        let known = replace_ids(&self.p);
+        let left: Vec<u32> = self.chosen().into_iter().filter(|id| known.contains(id)).collect();
+        self.choose(left);
         self.refresh();
+    }
+
+    /// Everything that is chosen, the main one first or among them.
+    fn chosen(&self) -> Vec<u32> {
+        match self.selected {
+            Some(id) if self.group.contains(&id) => self.group.clone(),
+            one => one.into_iter().collect(),
+        }
+    }
+
+    fn is_chosen(&self, id: u32) -> bool {
+        self.selected.is_some_and(|s| s == id || (self.group.contains(&s) && self.group.contains(&id)))
+    }
+
+    fn choose(&mut self, ids: Vec<u32>) {
+        self.selected = ids.first().copied();
+        self.group = if ids.len() > 1 { ids } else { vec![] };
+    }
+
+    fn choose_all(&mut self) {
+        self.choose(self.p.clips.iter().map(|c| c.id).collect());
+    }
+
+    /// Notes changes to save once the person lets go.
+    fn touch(&mut self, ids: &[u32]) {
+        for id in ids {
+            if !self.touched.contains(id) {
+                self.touched.push(*id);
+            }
+        }
+    }
+
+    /// Takes back what was changed by hand since a plan was imported: all of it, or only on some items.
+    fn reset_to_plan(&mut self, only: Option<Vec<u32>>) {
+        self.save_now();
+        let Some(used) = self.p.plans.iter().find(|x| x.used).map(|x| x.id) else { return };
+        let Some(origin) = crate::plan::origin(&self.store, &self.p, used) else {
+            return self.say(Err(anyhow::anyhow!("Bản này nhập từ trước nên không còn nội dung ban đầu. Nhập lại file rồi dùng bản mới nhập.")));
+        };
+        let before = self.saved.revision;
+        self.change(|p| {
+            if !p.plans.iter().any(|x| x.used && x.id == used) {
+                anyhow::bail!("vừa có bản chỉnh sửa khác được chọn ở nơi khác");
+            }
+            crate::plan::reset(p, &origin, only.as_deref())
+        });
+        if self.saved.revision != before {
+            self.fit_timeline |= only.is_none();
+            self.say(Ok("Đã đặt lại theo bản chỉnh sửa. Ctrl+Z để lấy lại phần vừa bỏ.".into()));
+        }
     }
 
     /// Sends the shown project to the preview.
@@ -308,17 +365,17 @@ impl App {
     }
 
     fn save_now(&mut self) {
-        let Some(id) = self.touched.take() else { return };
-        if self.p == self.saved {
+        let ids = std::mem::take(&mut self.touched);
+        if ids.is_empty() || self.p == self.saved {
             return;
         }
         let mine = self.p.clone();
         let infos = self.infos.clone();
         self.change(|p| {
-            if !edit::replace_item(p, &mine, id) {
+            if !ids.iter().all(|id| edit::replace_item(p, &mine, *id)) {
                 anyhow::bail!("mục này vừa bị xoá ở nơi khác");
             }
-            for c in p.clips.iter().chain(p.overlays.iter().map(|o| &o.clip)).filter(|c| c.id == id) {
+            for c in p.clips.iter().chain(p.overlays.iter().map(|o| &o.clip)).filter(|c| ids.contains(&c.id)) {
                 check_clip(c, infos.get(&c.file).map_or(c.end, |i| i.duration))?;
             }
             Ok(())
@@ -327,7 +384,7 @@ impl App {
 
     /// Picks up edits made by the agent or another window.
     fn watch(&mut self) {
-        if !self.open || self.touched.is_some() || self.drag.is_some() || self.checked.elapsed() < Duration::from_millis(400) {
+        if !self.open || !self.touched.is_empty() || self.drag.is_some() || self.checked.elapsed() < Duration::from_millis(400) {
             return;
         }
         self.checked = Instant::now();
@@ -480,9 +537,11 @@ impl App {
     }
 
     fn delete(&mut self) {
-        if let Some(id) = self.selected.take() {
+        let ids = self.chosen();
+        if !ids.is_empty() {
+            self.choose(vec![]);
             self.change(|p| {
-                edit::remove(p, id);
+                ids.iter().for_each(|id| edit::remove(p, *id));
                 Ok(())
             });
         }
@@ -618,7 +677,7 @@ impl App {
             self.loader.ask_again(Job::Rewrite(Box::new(job)));
         } else if again {
             let text = self.plan_text(id);
-            self.raw = Some(Raw { id, before: text.clone(), text, error: None, saving: false, open: true });
+            self.raw = Some(Raw { id, before: text.clone(), text, error: None, saving: false, open: true, leaving: false });
         }
     }
 
@@ -647,7 +706,7 @@ impl App {
         let mut tick = None;
         let m = egui::Modal::new(egui::Id::unique("plan_changes")).show(ctx, |ui| {
             ui.set_width(wide);
-            ui.heading(if only.is_some() { "Chi tiết bản chỉnh sửa" } else { "So sánh các bản chỉnh sửa" });
+            let mut close = theme::title(ui, if only.is_some() { "Chi tiết bản chỉnh sửa" } else { "So sánh các bản chỉnh sửa" });
             if let Some(id) = only {
                 let open = self.raw.as_ref().is_some_and(|r| r.id == id && r.open);
                 let mut now = open;
@@ -661,7 +720,7 @@ impl App {
                         Some(r) => r.open = now,
                         None => {
                             let text = self.plan_text(id);
-                            self.raw = Some(Raw { id, before: text.clone(), text, error: None, saving: false, open: now });
+                            self.raw = Some(Raw { id, before: text.clone(), text, error: None, saving: false, open: now, leaving: false });
                         }
                     }
                 }
@@ -691,15 +750,28 @@ impl App {
                 });
             });
             }
-            ui.add_space(8.0);
             let dirty = only.is_some() && self.raw.as_ref().is_some_and(|r| r.text != r.before || r.saving);
-            ui.horizontal(|ui| {
-                if only.is_some() && !dirty && self.p.plans.len() > 1 && ui.button("So sánh với các bản khác").clicked() {
+            if let Some(r) = self.raw.as_mut().filter(|_| dirty) {
+                // What was typed is not thrown away by one click.
+                r.leaving |= close;
+                close = false;
+                if r.leaving && !r.saving {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(theme::YELLOW, "Bạn chưa lưu thay đổi.");
+                        close = ui.button("Bỏ thay đổi và đóng").clicked();
+                        if ui.button("Sửa tiếp").clicked() {
+                            r.leaving = false;
+                        }
+                    });
+                }
+            } else if only.is_some() && self.p.plans.len() > 1 {
+                self.raw.iter_mut().for_each(|r| r.leaving = false);
+                ui.add_space(8.0);
+                if ui.button("So sánh với các bản khác").clicked() {
                     self.only_plan = None;
                 }
-                ui.button(if dirty { "Bỏ thay đổi và đóng" } else { "Đóng" }).clicked()
-            })
-            .inner
+            }
+            close
         });
         // A click outside must not lose what was typed.
         let dirty = only.is_some() && self.raw.as_ref().is_some_and(|r| r.text != r.before || r.saving);
@@ -765,6 +837,7 @@ impl App {
     /// The format for an agent, with the videos in the library so that it can name them.
     fn plan_guide(&self) -> String {
         let mut text = String::from(crate::plan::GUIDE);
+        text += &crate::looks::guide();
         text += "\n## Video, ảnh và nhạc trong thư viện\n\n";
         if self.files.is_empty() {
             text += "Thư viện đang trống. Hãy hỏi người dùng đường dẫn hoặc tên file video.\n";
@@ -839,6 +912,11 @@ impl App {
         if hit(Modifiers::NONE, Key::Escape) {
             self.picking = None;
             self.show_beside(None);
+            if self.chosen().len() > 1 {
+                self.choose(vec![]);
+            }
+        } else if hit(Modifiers::COMMAND, Key::A) {
+            self.choose_all();
         } else if hit(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || hit(Modifiers::COMMAND, Key::Y) {
             self.step(false);
         } else if hit(Modifiers::COMMAND, Key::Z) {
@@ -1122,6 +1200,9 @@ impl App {
                 if ui.button("↔ Vừa khung").on_hover_text("Hiện cả timeline. Ctrl + lăn chuột để phóng to, thu nhỏ").clicked() {
                     self.fit_timeline = true;
                 }
+                if self.p.clips.len() > 1 && ui.button("Chọn tất cả").on_hover_text("Chọn mọi đoạn để chỉnh cùng lúc (Ctrl+A).\nHoặc kéo chuột ở chỗ trống trên timeline để khoanh vùng, Ctrl + bấm để thêm bớt từng đoạn, Shift + bấm để chọn một dãy.").clicked() {
+                    self.choose_all();
+                }
                 if !self.p.clips.is_empty() && ui.selectable_label(self.compare.is_some(), "👁 So với gốc").on_hover_text("Bên trái là hình gốc chưa chỉnh màu, bên phải là bản hiện tại").clicked() {
                     self.show_beside(if self.compare.is_some() { None } else { Some(Compare::original()) });
                 }
@@ -1131,9 +1212,36 @@ impl App {
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
-        let mut changed = None;
+        let mut changed = vec![];
         let mut ask = None;
+        let mut reset = None;
+        let chosen = self.chosen();
+        // The clips among them, on either track.
+        let clips: Vec<u32> = self.p.clips.iter().chain(self.p.overlays.iter().map(|o| &o.clip)).map(|c| c.id).filter(|id| chosen.contains(id)).collect();
+        let here = edit::clip_at_frame(&self.p, self.frame);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            if self.p.plans.iter().any(|x| x.used) {
+                ui.menu_button("⟲ Đặt lại theo bản chỉnh sửa", |ui| {
+                    let (some, name) = match chosen.len() {
+                        0 => (here.into_iter().collect(), "Clip tại vị trí phát".to_string()),
+                        1 => (chosen.clone(), "Mục đang chọn".to_string()),
+                        n => (chosen.clone(), format!("{n} mục đang chọn")),
+                    };
+                    let hint = "Lấy lại màu, tốc độ, âm thanh... như lúc mới nhập. Chỗ cắt và thứ tự giữ nguyên.";
+                    if !some.is_empty() && ui.button(name).on_hover_text(hint).clicked() {
+                        reset = Some(Some(some));
+                        ui.close();
+                    }
+                    if ui.button("Toàn bộ, như lúc mới nhập").on_hover_text("Bỏ hết phần đã sửa tay: cắt ghép, thứ tự, màu, chữ, nhạc").clicked() {
+                        reset = Some(None);
+                        ui.close();
+                    }
+                });
+            }
+            if clips.len() > 1 {
+                changed = self.group_panel(ui, &clips, here, &mut ask);
+                return;
+            }
             if self.selected.is_some() && ui.button("Chỉnh clip tại vị trí phát").clicked() {
                 self.save_now();
                 self.selected = None;
@@ -1142,7 +1250,7 @@ impl App {
                 self.project_panel(ui);
                 ui.separator();
             }
-            let id = self.selected.or(self.touched).or_else(|| edit::clip_at_frame(&self.p, self.frame));
+            let id = self.selected.or(self.touched.first().copied()).or(here);
             let Some(id) = id else { return };
             if self.selected.is_none() {
                 ui.strong("Clip tại vị trí phát");
@@ -1151,27 +1259,71 @@ impl App {
             let limit = |infos: &HashMap<PathBuf, MediaInfo>, c: &Clip| infos.get(&c.file).map_or(c.end, |i| i.duration);
             if let Some(i) = self.p.clips.iter().position(|c| c.id == id) {
                 let end = limit(&self.infos, &self.p.clips[i]);
-                ask = clip_panel(ui, &mut self.p.clips[i], end, i > 0).map(|a| (id, a));
+                ask = clip_panel(ui, &mut self.p.clips[i], Some(end), i > 0).map(|a| (id, a));
             } else if let Some(o) = self.p.overlays.iter_mut().find(|o| o.clip.id == id) {
                 overlay_panel(ui, o);
                 let end = limit(&self.infos, &o.clip);
-                ask = clip_panel(ui, &mut o.clip, end, false).map(|a| (id, a));
+                ask = clip_panel(ui, &mut o.clip, Some(end), false).map(|a| (id, a));
             } else if let Some(t) = self.p.titles.iter_mut().find(|t| t.id == id) {
                 title_panel(ui, t);
             } else if let Some(m) = self.p.music.iter_mut().find(|m| m.id == id) {
                 music_panel(ui, m);
             }
-            if self.p != before { changed = Some(id); }
+            if self.p != before { changed = vec![id]; }
         });
-        if let Some(id) = changed {
-            self.touched = Some(id);
+        if !changed.is_empty() {
+            self.touch(&changed);
             self.refresh();
+        }
+        if let Some(only) = reset {
+            self.reset_to_plan(only);
         }
         match ask {
             Some((id, Ask::Auto)) => self.balance(id, None),
             Some((id, Ask::Pick)) => self.picking = Some(id),
+            Some((id, Ask::Plain)) => {
+                let ids = if clips.len() > 1 { clips } else { vec![id] };
+                self.change(|p| ids.iter().try_for_each(|id| p.clip_mut(*id).map(|c| c.color = Color::default())));
+            }
             None => {}
         }
+    }
+
+    /// The controls of one clip, whose changes reach every chosen clip. Returns the clips that changed.
+    fn group_panel(&mut self, ui: &mut egui::Ui, clips: &[u32], here: Option<u32>, ask: &mut Option<(u32, Ask)>) -> Vec<u32> {
+        // The one in the picture, so that the person sees what the controls say.
+        let id = here.filter(|id| clips.contains(id)).unwrap_or(clips[0]);
+        let first = self.p.clips.first().map(|c| c.id);
+        let joined = |p: &Project, id: u32| Some(id) != first && p.clips.iter().any(|c| c.id == id);
+        let Some(mut before) = self.p.clip_mut(id).ok().map(|c| c.clone()) else { return vec![] };
+        ui.strong(format!("Đang chọn {} đoạn", clips.len()));
+        ui.weak(if Some(id) == here { "Số bên dưới là của đoạn tại vạch đỏ. Đổi số nào thì mọi đoạn đang chọn đổi theo số đó." } else { "Số bên dưới là của đoạn chọn đầu tiên. Đổi số nào thì mọi đoạn đang chọn đổi theo số đó." });
+        let copy = ui.button("Chép hết màu của đoạn này cho cả nhóm").on_hover_text("Bộ lọc, LUT, màu, đường cong, giảm nhiễu và làm nét").clicked();
+        if ui.button("Bỏ chọn").on_hover_text("Phím Esc").clicked() {
+            self.save_now();
+            self.choose(vec![]);
+            return vec![];
+        }
+        // The first clip of the video has nothing to change over from; show what the next one does.
+        let other = clips.iter().copied().find(|id| joined(&self.p, *id));
+        if !joined(&self.p, id) && let Some(o) = other {
+            before.transition = self.p.clip_mut(o).ok().and_then(|c| c.transition);
+        }
+        let mut now = before.clone();
+        *ask = clip_panel(ui, &mut now, None, other.is_some()).map(|a| (id, a));
+        if now == before && !copy {
+            return vec![];
+        }
+        for to in clips {
+            let join = joined(&self.p, *to);
+            let Ok(c) = self.p.clip_mut(*to) else { continue };
+            edit::carry(&before, &now, c, join);
+            if copy {
+                (c.look, c.look_strength, c.lut, c.color) = (now.look, now.look_strength, now.lut.clone(), now.color);
+                (c.curves, c.denoise, c.sharpen) = (now.curves.clone(), now.denoise, now.sharpen);
+            }
+        }
+        clips.to_vec()
     }
 
     fn project_panel(&mut self, ui: &mut egui::Ui) {
@@ -1246,7 +1398,7 @@ impl App {
                 let mut close = false;
                 let m = egui::Modal::new(egui::Id::unique("new")).show(ctx, |ui| {
                     ui.set_width(360.0);
-                    ui.heading("Project mới");
+                    close |= theme::title(ui, "Project mới");
                     ui.add_space(8.0);
                     let name = ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text("Tên project").desired_width(f32::INFINITY));
                     if self.new_name.is_empty() && !name.has_focus() {
@@ -1306,18 +1458,15 @@ impl App {
                 let mut close = false;
                 let m = egui::Modal::new(egui::Id::unique("export")).show(ctx, |ui| {
                     ui.set_width(380.0);
-                    ui.heading("Xuất video");
+                    close |= theme::title(ui, "Xuất video");
                     ui.add_space(8.0);
                     if let Some(e) = &self.exporting {
                         let done = e.done.load(Ordering::Relaxed);
                         ui.add(egui::ProgressBar::new(done as f32 / e.total.max(1) as f32).show_percentage());
                         ui.label(if done == 0 { "Đang trộn tiếng..." } else { "Bạn có thể đóng bảng này và edit tiếp." });
-                        ui.horizontal(|ui| {
-                            if ui.button("Dừng xuất").clicked() {
-                                e.stop.store(true, Ordering::Relaxed);
-                            }
-                            close |= ui.button("Đóng").clicked();
-                        });
+                        if ui.button("Dừng xuất").clicked() {
+                            e.stop.store(true, Ordering::Relaxed);
+                        }
                         return;
                     }
                     ui.strong("Chất lượng");
@@ -1358,12 +1507,9 @@ impl App {
                         ui.weak("Bản nháp tự dùng kích thước nhỏ và H.264 để xuất nhanh.");
                     }
                     ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(theme::main_button("📤 Bắt đầu xuất")).clicked() {
-                            self.start_export();
-                        }
-                        close |= ui.button("Đóng").clicked();
-                    });
+                    if ui.add(theme::main_button("📤 Bắt đầu xuất")).clicked() {
+                        self.start_export();
+                    }
                 });
                 if close || m.should_close() {
                     self.dialog = Dialog::None;
@@ -1376,16 +1522,14 @@ impl App {
         if let Some(e) = self.plan_error.clone() {
             let m = egui::Modal::new(egui::Id::unique("plan_error")).show(ctx, |ui| {
                 ui.set_width(520.0);
-                ui.heading("Chưa nạp được bản chỉnh sửa");
+                let close = theme::title(ui, "Chưa nạp được bản chỉnh sửa");
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| ui.label(&e));
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Chép lỗi để gửi cho AI").clicked() {
-                        ui.ctx().copy_text(e.clone());
-                    }
-                    ui.button("Đóng").clicked()
-                }).inner
+                if ui.button("Chép lỗi để gửi cho AI").clicked() {
+                    ui.ctx().copy_text(e.clone());
+                }
+                close
             });
             if m.inner || m.should_close() {
                 self.plan_error = None;
@@ -1522,14 +1666,17 @@ fn grid(ui: &mut egui::Ui, name: &str, f: impl FnOnce(&mut egui::Ui)) {
     egui::Grid::new(name).num_columns(2).spacing([10.0, 6.0]).show(ui, f);
 }
 
-fn clip_panel(ui: &mut egui::Ui, c: &mut Clip, file: f64, can_join: bool) -> Option<Ask> {
+/// `file` is how long the source is, or None for several clips at once: each keeps its own part of its file.
+fn clip_panel(ui: &mut egui::Ui, c: &mut Clip, file: Option<f64>, can_join: bool) -> Option<Ask> {
     let ask = color_panel(ui, c);
     fine_panel(ui, c);
     grid(ui, "Clip", |ui| {
-        let end = c.end;
-        seconds(ui, "Từ", &mut c.start, 0.0..=(end - 0.1).max(0.0));
-        let start = c.start;
-        seconds(ui, "Đến", &mut c.end, start + 0.1..=file.max(start + 0.1));
+        if let Some(file) = file {
+            let end = c.end;
+            seconds(ui, "Từ", &mut c.start, 0.0..=(end - 0.1).max(0.0));
+            let start = c.start;
+            seconds(ui, "Đến", &mut c.end, start + 0.1..=file.max(start + 0.1));
+        }
         ui.label("Tốc độ");
         ui.add(egui::Slider::new(&mut c.speed, 0.1..=8.0).logarithmic(true).suffix("x").max_decimals(2));
         ui.end_row();
@@ -1593,19 +1740,17 @@ fn color_panel(ui: &mut egui::Ui, c: &mut Clip) -> Option<Ask> {
     let mut ask = None;
     grid(ui, "Màu", |ui| {
         ui.label("Bộ lọc");
-        let looks = [
-            (ColorLook::None, "Không"),
-            (ColorLook::Cinematic, "Điện ảnh"),
-            (ColorLook::Warm, "Nắng ấm"),
-            (ColorLook::Cool, "Tông lạnh"),
-            (ColorLook::Vintage, "Hoài cổ"),
-            (ColorLook::Vibrant, "Rực rỡ"),
-            (ColorLook::BlackWhite, "Đen trắng"),
-        ];
-        let selected = looks.iter().find(|(look, _)| *look == c.look).map_or("Không", |(_, name)| *name);
-        egui::ComboBox::from_id_salt("color_look").selected_text(selected).show_ui(ui, |ui| {
-            for (look, name) in looks {
-                ui.selectable_value(&mut c.look, look, name);
+        let selected = looks::find(c.look).map_or("Không", |l| l.name);
+        egui::ComboBox::from_id_salt("color_look").width(205.0).height(420.0).selected_text(selected).show_ui(ui, |ui| {
+            ui.selectable_value(&mut c.look, ColorLook::None, "Không");
+            let mut group = "";
+            for l in looks::LOOKS {
+                if l.group != group {
+                    group = l.group;
+                    ui.add_space(4.0);
+                    ui.weak(group);
+                }
+                ui.selectable_value(&mut c.look, l.look, l.name).on_hover_text(format!("Hợp với: {}", l.suits));
             }
         });
         ui.end_row();
@@ -1647,7 +1792,7 @@ fn color_panel(ui: &mut egui::Ui, c: &mut Clip) -> Option<Ask> {
         ui.end_row();
         ui.label("");
         if ui.small_button("Đặt lại chỉnh tay").clicked() {
-            c.color = Color::default();
+            ask = Some(Ask::Plain);
         }
         ui.end_row();
     });
@@ -1807,7 +1952,7 @@ impl eframe::App for App {
             egui::Panel::bottom("message").show_separator_line(false).frame(theme::tile()).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let c = if good { Color32::from_rgb(130, 220, 150) } else { Color32::from_rgb(255, 130, 110) };
-                    close |= ui.small_button("Đóng").clicked();
+                    close |= theme::cross(ui);
                     ui.add(egui::Label::new(RichText::new(text).color(c)).truncate());
                 });
             });

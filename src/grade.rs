@@ -1,5 +1,6 @@
 //! Color: 3D LUTs and the basic corrections, on 16-bit RGB so 10-bit log footage keeps its steps.
 
+use crate::looks::{self, Look};
 use crate::model::{Clip, Color, ColorLook};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -96,26 +97,28 @@ pub struct Grade {
 const GAMMA: f32 = 2.4;
 const PIVOT: f32 = 0.42;
 
-/// Original, restrained looks. Strength interpolates between neutral and the chosen look.
+/// The clip's own color with its look on top. Strength interpolates between neutral and the chosen look.
 pub fn with_look(manual: &Color, look: ColorLook, strength: f32) -> Color {
-    let (exposure, contrast, saturation, temperature, tint) = match look {
-        ColorLook::None => (0.0, 1.0, 1.0, 0.0, 0.0),
-        ColorLook::Cinematic => (-0.08, 1.20, 0.82, -0.10, 0.03),
-        ColorLook::Warm => (0.04, 1.08, 1.06, 0.25, 0.02),
-        ColorLook::Cool => (0.0, 1.10, 0.90, -0.25, -0.02),
-        ColorLook::Vintage => (0.06, 0.83, 0.78, 0.16, 0.04),
-        ColorLook::Vibrant => (0.03, 1.10, 1.28, 0.04, 0.0),
-        ColorLook::BlackWhite => (0.0, 1.15, 0.0, 0.0, 0.0),
-    };
+    let Some(l) = looks::find(look).map(|l| l.color) else { return *manual };
     let s = strength.clamp(0.0, 1.0);
     Color {
-        exposure: manual.exposure + exposure * s,
-        contrast: manual.contrast * (1.0 + (contrast - 1.0) * s),
-        saturation: manual.saturation * (1.0 + (saturation - 1.0) * s),
-        temperature: manual.temperature + temperature * s,
-        tint: manual.tint + tint * s,
-        ..*manual
+        exposure: manual.exposure + l.exposure * s,
+        contrast: manual.contrast * (1.0 + (l.contrast - 1.0) * s),
+        saturation: manual.saturation * (1.0 + (l.saturation - 1.0) * s),
+        temperature: manual.temperature + l.temperature * s,
+        tint: manual.tint + l.tint * s,
+        // Past these ends tones would trade places.
+        highlights: (manual.highlights + l.highlights * s).clamp(-1.0, 1.0),
+        shadows: (manual.shadows + l.shadows * s).clamp(-1.0, 1.0),
     }
+}
+
+/// The part of a look that treats dark and light tones of a channel differently. Black and white stay, but for the fade.
+fn tone_look(l: &Look, channel: usize, s: f32, v: f32) -> f32 {
+    let (dark, light) = (6.75 * v * (1.0 - v) * (1.0 - v), 6.75 * v * v * (1.0 - v));
+    let toned = v + s * (l.dark[channel] * dark + l.light[channel] * light);
+    let fade = l.fade * s;
+    (fade + toned * (1.0 - fade)).clamp(0.0, 1.0)
 }
 
 impl Grade {
@@ -149,11 +152,18 @@ impl Grade {
                 .collect()
         });
         let own = &clip.curves;
-        let curves = [&own.all, &own.red, &own.green, &own.blue].iter().any(|c| !c.is_empty()).then(|| {
+        let strength = clip.look_strength.clamp(0.0, 1.0);
+        let toned = looks::find(clip.look).filter(|l| strength > 0.0 && (l.dark != [0.0; 3] || l.light != [0.0; 3] || l.fade != 0.0));
+        let curves = (toned.is_some() || [&own.all, &own.red, &own.green, &own.blue].iter().any(|c| !c.is_empty())).then(|| {
             let all = curve(&own.all);
-            [&own.red, &own.green, &own.blue].map(|c| {
+            [(0, &own.red), (1, &own.green), (2, &own.blue)].map(|(n, c)| {
                 let one = curve(c);
-                (0..=65535u32).map(|i| one(all(i as f32 / 65535.0))).collect()
+                (0..=65535u32)
+                    .map(|i| {
+                        let v = i as f32 / 65535.0;
+                        one(all(toned.map_or(v, |l| tone_look(l, n, strength, v))))
+                    })
+                    .collect()
             })
         });
         let lut = clip.lut.as_deref().map(Lut3::load).transpose()?;
@@ -330,9 +340,13 @@ mod tests {
     #[test]
     fn look_strength_preserves_manual_controls_and_can_be_disabled() {
         let manual = Color { exposure: 0.3, temperature: 0.1, ..Color::default() };
-        for look in [ColorLook::Cinematic, ColorLook::Warm, ColorLook::Cool, ColorLook::Vintage, ColorLook::Vibrant, ColorLook::BlackWhite] {
-            assert_eq!(with_look(&manual, look, 0.0), manual);
-            assert_ne!(with_look(&manual, look, 1.0), manual);
+        for l in looks::LOOKS {
+            assert_eq!(with_look(&manual, l.look, 0.0), manual);
+            assert_ne!(with_look(&manual, l.look, 1.0), manual);
+            for channel in 0..3 {
+                let line: Vec<f32> = (0..=100).map(|i| tone_look(l, channel, 1.0, i as f32 / 100.0)).collect();
+                assert!(line.windows(2).all(|w| w[1] > w[0]), "{}", l.name);
+            }
         }
         assert_eq!(with_look(&manual, ColorLook::None, 1.0), manual);
         let bw = with_look(&manual, ColorLook::BlackWhite, 1.0);

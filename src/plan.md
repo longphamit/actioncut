@@ -25,7 +25,7 @@ Bạn là người quyết định màu. Hãy nhìn footage, chọn một phong 
 
 1. **Xem và đo.** Có MCP thì dùng `measure` và `view_media` ở mỗi cảnh khác nhau: hình tối hay cháy sáng, ngả vàng hay xanh, nhạt hay gắt, có nhiễu không. Không đo được thì xét qua khung hình.
 2. **Sửa cho đúng trước.** Hình xám nhạt kiểu D-Log M thì đặt `lut` trước. Chỉnh `exposure` cho đủ sáng; `temperature` và `tint` để màu trắng, xám và da người trông tự nhiên; `highlights` âm để giữ chi tiết trời, `shadows` dương để gỡ vùng tối.
-3. **Rồi tạo phong cách.** Dùng `contrast`, `saturation`, `curves`, và `look` với `look_strength` vừa phải (khoảng 0.3 đến 0.6) nếu hợp. Đừng chỉ đặt `look` rồi thôi.
+3. **Rồi tạo phong cách.** Dùng `contrast`, `saturation`, `curves`, và `look` với `look_strength` vừa phải (khoảng 0.3 đến 0.6) nếu hợp. Có nhiều bộ lọc, gồm 8 kiểu điện ảnh; xem bảng **Các bộ lọc** ở cuối để biết thông số và chọn bộ hợp với cảnh. Đừng chỉ đặt `look` rồi thôi.
 4. **Làm cuối cùng.** `denoise` khi hình tối và nhiễu, `sharpen` nhẹ.
 5. **Giữ đều màu.** Clip quay cùng chỗ, cùng ánh sáng thì dùng thông số gần nhau; clip khác ánh sáng thì chỉnh riêng để cả video liền mạch. Không chép một bộ số cho mọi clip khi ánh sáng khác nhau.
 6. **Chỉnh vừa tay.** Tránh cháy trời, bệt vùng tối, da cam gắt.
@@ -85,7 +85,7 @@ Mẫu chỉ để xem cách viết. Mọi con số, số clip, chữ, nhạc và
 | `focus_x`, `focus_y` | 0 đến 1, phần giữ lại khi cắt khung; 0.5 là giữa |
 | `zoom`, `zoom_end` | 0.1 đến 4; khác nhau thì hình phóng dần |
 | `color` | `exposure` -4 đến 4; `contrast` 0.2 đến 3 và `saturation` 0 đến 3 (1 là giữ nguyên); `temperature`, `tint`, `highlights`, `shadows` -1 đến 1 (0 là giữ nguyên) |
-| `look`, `look_strength` | `none`, `cinematic`, `warm`, `cool`, `vintage`, `vibrant`, `black_white`; độ mạnh 0 đến 1 |
+| `look`, `look_strength` | `none` hoặc một mã trong bảng **Các bộ lọc** ở cuối; độ mạnh 0 đến 1 |
 | `curves` | `all`, `red`, `green`, `blue`, mỗi mục là danh sách điểm `[vào, ra]` từ 0 đến 1, tối đa 16 điểm |
 | `lut` | đường dẫn file `.cube`; footage D-Log M xám nhạt cần LUT trước khi chỉnh màu |
 | `denoise`, `sharpen` | 0 đến 1; 0 đến 2. Nên dùng nhẹ: 0.2 đến 0.4 và 0.3 đến 0.7 |

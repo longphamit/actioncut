@@ -222,6 +222,13 @@ struct UsePlanArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ResetPlanArgs {
+    project: String,
+    /// Only these clips, overlays, titles or music. Without it the whole plan goes back to what the file said.
+    ids: Option<Vec<u32>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct ColorChange {
     /// Stops, -4 to 4. 0 is unchanged.
     exposure: Option<f32>,
@@ -274,7 +281,7 @@ struct Settings {
     denoise: Option<f64>,
     /// Sharpening, 0 to 2, after color. 0.3 to 0.7 looks natural; look closely for halos.
     sharpen: Option<f64>,
-    /// Original ActionCut look: none, cinematic, warm, cool, vintage, vibrant, black_white.
+    /// Built-in filter, none to take it off. plan_format lists what each one does, in numbers.
     look: Option<ColorLook>,
     /// Look intensity from 0 to 1; independent of manual color and the input LUT.
     look_strength: Option<f32>,
@@ -899,7 +906,7 @@ impl Server {
 
     #[tool(description = "How to write a whole edit (clips, speed, color, titles, music, transitions, subtitles) as one JSON file that the person can load with the \"Nhập bản chỉnh sửa\" button in the ActionCut window. Read it before writing such a file.", annotations(read_only_hint = true))]
     async fn plan_format(&self, _: Parameters<NoArgs>) -> Reply {
-        Ok(CallToolResult::success(vec![ContentBlock::text(format!("{}{}", plan::GUIDE, stock::guide()))]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!("{}{}{}", plan::GUIDE, crate::looks::guide(), stock::guide()))]))
     }
 
     #[tool(description = "Load a whole edit from one JSON plan as a new project. Everything is checked first: with any mistake nothing is loaded and all mistakes are listed. Never replaces a project; a taken name gets a number.")]
@@ -920,6 +927,25 @@ impl Server {
     #[tool(description = "Choose which imported plan the edit shows. Plans are alternative versions of the video: using one replaces the whole timeline, and with none used the edit is what it was before any plan, or the plain source videos. Changes made to each are kept.")]
     async fn use_plan(&self, Parameters(a): Parameters<UsePlanArgs>) -> Reply {
         reply(self.shared.change(&a.project, |p| plan::set_used(p, a.plan, a.used).map(|()| Value::Null)))
+    }
+
+    #[tool(description = "Put the plan in use back to what its imported file said, after changes to it: everything, or only some items. Clips given by id keep where they are cut. undo brings the changes back.")]
+    async fn reset_plan(&self, Parameters(a): Parameters<ResetPlanArgs>) -> Reply {
+        let s = self.shared.clone();
+        reply(
+            blocking(move || {
+                let p = s.store.load(&a.project)?;
+                let used = p.plans.iter().find(|x| x.used).context("no plan is in use")?.id;
+                let origin = plan::origin(&s.store, &p, used).context("what this plan said at first is no longer kept; import its file again")?;
+                s.change(&a.project, |p| {
+                    if !p.plans.iter().any(|x| x.used && x.id == used) {
+                        bail!("another plan was chosen meanwhile");
+                    }
+                    plan::reset(p, &origin, a.ids.as_deref()).map(|()| Value::Null)
+                })
+            })
+            .await,
+        )
     }
 
     #[tool(description = "Read a project: every item with its id and timeline position.", annotations(read_only_hint = true))]

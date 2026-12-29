@@ -13,6 +13,8 @@ use std::sync::mpsc::{Receiver, channel};
 pub enum Ask {
     Auto,
     Pick,
+    /// Take back the color set by hand.
+    Plain,
 }
 
 pub struct Balancing {

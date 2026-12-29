@@ -51,7 +51,7 @@ fn range(key: &str) -> Option<(f64, f64)> {
 fn choices(key: &str) -> &'static [&'static str] {
     match key {
         "fit" => &["fill", "fit", "blur"],
-        "look" => &["none", "cinematic", "warm", "cool", "vintage", "vibrant", "black_white"],
+        "look" => crate::looks::ids(),
         "kind" => &["dissolve", "dip_black", "wipe", "slide"],
         "place" => &["top", "center", "bottom", "top_left", "top_right", "bottom_left", "bottom_right"],
         _ => &[],
@@ -457,6 +457,7 @@ fn make(p: &mut Project, name: &str, from: Project) -> Plan {
         titles: from.titles,
         music: from.music,
         subtitles: from.subtitles,
+        origin: None,
     };
     new.clips.iter_mut().chain(new.overlays.iter_mut().map(|o| &mut o.clip)).for_each(|c| c.id = p.take_id());
     new.titles.iter_mut().for_each(|t| t.id = p.take_id());
@@ -470,19 +471,23 @@ pub fn replace(p: &mut Project, id: u32, from: Project) -> Result<()> {
     let n = p.plans.iter().position(|x| x.id == id).ok_or_else(|| anyhow!("bản chỉnh sửa này không còn trong dự án"))?;
     let name = p.plans[n].name.clone();
     let mut new = make(p, &name, from);
+    new.origin = p.plans[n].origin.take();
     if p.plans[n].used {
         bring(p, &mut new);
     } else {
         new.id = id;
         p.plans[n] = new;
+        return Ok(());
     }
+    p.plans[n].origin = new.origin;
     Ok(())
 }
 
 /// Adds a plan to the choices of a project. It is used at once only if no other is.
 pub fn add(p: &mut Project, name: &str, from: Project) -> u32 {
     upgrade(p);
-    let new = make(p, name, from);
+    let mut new = make(p, name, from);
+    new.origin = Some(Box::new(new.clone()));
     if p.base.is_none() {
         let empty = p.clips.is_empty() && p.overlays.is_empty() && p.titles.is_empty() && p.music.is_empty();
         if empty || same_cut(&p.clips, &new.clips) {
@@ -513,6 +518,7 @@ fn nothing(p: &Project) -> Plan {
         titles: vec![],
         music: vec![],
         subtitles: vec![],
+        origin: None,
     }
 }
 
@@ -554,6 +560,7 @@ fn put_away(p: &mut Project, to: &mut Plan) {
         titles: take(&mut p.titles),
         music: take(&mut p.music),
         subtitles: take(&mut p.subtitles),
+        origin: to.origin.take(),
         ..nothing(p)
     };
 }
@@ -644,6 +651,59 @@ fn unmark(clips: &mut [Clip], overlays: &mut [Overlay], titles: &mut [Title], mu
     titles.iter_mut().for_each(|t| t.plan = None);
     music.iter_mut().for_each(|m| m.plan = None);
     subtitles.iter_mut().for_each(|c| c.plan = None);
+}
+
+/// A plan as it was imported. For one from before 0.3.8 it is looked up in the versions kept for undo.
+pub fn origin(store: &Store, p: &Project, id: u32) -> Option<Plan> {
+    if let Some(o) = &p.plans.iter().find(|x| x.id == id)?.origin {
+        return Some((**o).clone());
+    }
+    store.first(&p.name, |old| {
+        let v = version(old, id).filter(|_| !is_old(old))?;
+        Some(Plan { clips: v.clips.clone(), overlays: v.overlays.clone(), titles: v.titles.clone(), music: v.music.clone(), subtitles: v.subtitles.clone(), ..nothing(&v) })
+    })
+}
+
+/// Undoes the changes made by hand to the plan in use: all of them, or those to some items. An item keeps its
+/// place on the timeline, and a clip where it is cut.
+pub fn reset(p: &mut Project, origin: &Plan, only: Option<&[u32]>) -> Result<()> {
+    if !p.plans.iter().any(|x| x.used) {
+        bail!("chưa có bản chỉnh sửa nào đang được dùng");
+    }
+    let Some(ids) = only else {
+        bring(p, &mut origin.clone());
+        return Ok(());
+    };
+    let mut found = false;
+    for c in p.clips.iter_mut().filter(|c| ids.contains(&c.id)) {
+        let shared = |x: &Clip| x.end.min(c.end) - x.start.max(c.start);
+        let same = origin.clips.iter().find(|x| x.id == c.id && x.file == c.file);
+        // A piece that was split off has a new id: it takes after the clip it was cut from.
+        let near = || origin.clips.iter().filter(|x| x.file == c.file && shared(x) > 0.0).max_by(|a, b| shared(a).total_cmp(&shared(b)));
+        let Some(from) = same.or_else(near) else { continue };
+        let mut new = Clip { id: c.id, start: c.start, end: c.end, ..from.clone() };
+        if same.is_none() {
+            (new.transition, new.fade_in, new.fade_out) = (c.transition, c.fade_in, c.fade_out);
+        }
+        *c = new;
+        found = true;
+    }
+    macro_rules! same { ($list:ident, $x:ident => $id:expr) => {
+        for a in p.$list.iter_mut() {
+            let id = { let $x = &*a; $id };
+            if let Some(from) = origin.$list.iter().find(|$x| ids.contains(&id) && $id == id) {
+                *a = from.clone();
+                found = true;
+            }
+        }
+    } }
+    same!(overlays, o => o.clip.id);
+    same!(titles, t => t.id);
+    same!(music, m => m.id);
+    if !found {
+        bail!("mục này không có trong bản đã nhập, bạn thử đặt lại toàn bộ");
+    }
+    Ok(())
 }
 
 /// The edit as a plan has it, whether it is on the timeline or waiting.
@@ -876,16 +936,7 @@ pub fn summary(p: &Project, length: impl Fn(&Path) -> Option<f64>) -> Vec<String
         }
     };
     count("Bộ lọc ", &|c| {
-        let look = match c.look {
-            ColorLook::None => return None,
-            ColorLook::Cinematic => "Điện ảnh",
-            ColorLook::Warm => "Nắng ấm",
-            ColorLook::Cool => "Tông lạnh",
-            ColorLook::Vintage => "Hoài cổ",
-            ColorLook::Vibrant => "Rực rỡ",
-            ColorLook::BlackWhite => "Đen trắng",
-        };
-        Some(format!("{look} {:.0}%", c.look_strength * 100.0))
+        Some(format!("{} {:.0}%", crate::looks::find(c.look)?.name, c.look_strength * 100.0))
     });
     count("LUT ", &|c| c.lut.as_deref().map(name));
     count("Đường cong màu ", &|c| {

@@ -126,7 +126,7 @@ impl App {
                 let [x, y, w, h] = o.rect;
                 o.rect = [(x + by.x as f64).clamp(0.0, (1.0 - w).max(0.0)), (y + by.y as f64).clamp(0.0, (1.0 - h).max(0.0)), w, h];
             }
-            self.touched = Some(id);
+            self.touch(&[id]);
             self.refresh();
         }
         r.dragged()
