@@ -2,7 +2,7 @@
 
 use actioncut::model::*;
 use actioncut::render::{Encoder, Export, Renderer, export};
-use actioncut::{audio, ff, look, media};
+use actioncut::{audio, ff, look, media, plan};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64};
 
@@ -182,4 +182,65 @@ fn an_updated_renderer_shows_what_a_new_one_would() {
         r.update(&p).unwrap();
         assert!(r.frame(10).unwrap() == Renderer::new(&p, None, false).unwrap().frame(10).unwrap(), "change {i}");
     }
+}
+
+#[test]
+fn a_plan_becomes_a_project_that_exports_or_nothing_at_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = counter(dir.path(), "a.mp4", 30, 3);
+    let song = make(dir.path(), "song.wav", &["-f", "lavfi", "-i", "sine=d=2"]);
+    let store = Store { dir: dir.path().join("projects") };
+    let library = [a.clone(), song.clone()];
+    let elsewhere = dir.path().join("plans");
+    let read = |v: serde_json::Value| plan::read(&v.to_string(), "từ file", &|f| plan::find(&elsewhere, &library, f));
+    let good = serde_json::json!({
+        "clips": [
+            {"file": "/mnt/data/A.MP4", "start": 0.5, "end": 1.5, "look": "warm", "zoom": 1.2},
+            {"file": a, "end": 2, "speed": 2, "color": {"exposure": 0.3}, "transition": {"kind": "wipe", "duration": 0.2}, "lut": null}
+        ],
+        "overlays": [{"at": 0.2, "rect": [0.5, 0, 0.5, 0.5], "clip": {"file": "a.mp4", "end": 0.5, "mute": true}}],
+        "titles": [{"text": "Xin chào", "at": 0.1, "duration": 1}],
+        "music": [{"file": "song.wav", "duck_db": 6}],
+        "subtitles": [{"start": 0, "end": 1, "text": "phụ đề"}]
+    });
+    let p = plan::create(&store, read(good.clone()).unwrap()).unwrap();
+    assert_eq!((p.name.as_str(), p.width, p.height, p.fps_num, p.total_frames()), ("từ file", 320, 180, 30, 54));
+    assert_eq!((p.clips[0].zoom_end, p.clips[1].color.exposure, p.clips[1].color.contrast), (1.2, 0.3, 1.0));
+    let mut ids: Vec<u32> = p.clips.iter().map(|c| c.id).chain([p.overlays[0].clip.id, p.titles[0].id, p.music[0].id]).collect();
+    ids.dedup();
+    assert_eq!((ids.len(), p.next_id), (5, 6));
+    let out = dir.path().join("out.mp4");
+    export(&p, &Export { draft: true, encoder: Encoder::X264 }, &out, &AtomicI64::new(0), &AtomicBool::new(false)).unwrap();
+    // The same plan again does not replace the first, and a saved project is itself a plan.
+    assert_eq!(plan::create(&store, read(good.clone()).unwrap()).unwrap().name, "từ file 2");
+    assert_eq!(read(serde_json::to_value(&p).unwrap()).unwrap(), p);
+
+    // Every mistake is named, together.
+    let mut bad = good.clone();
+    bad["clips"][0]["sped"] = 2.into();
+    bad["clips"][0]["look"] = "sunny".into();
+    bad["clips"][1]["end"] = 9.into();
+    bad["clips"][1]["color"]["exposure"] = "bright".into();
+    bad["music"][0]["file"] = "none.mp3".into();
+    bad["titles"][0]["color"] = "red".into();
+    let e = read(bad).unwrap_err().to_string();
+    for part in ["6 lỗi", "clip 1 > sped", "clip 1 > look", "clip 2: end", "clip 2 > color > exposure", "nhạc 1 > file", "chữ 1: màu"] {
+        assert!(e.contains(part), "{part} is missing from: {e}");
+    }
+    let mut late = good;
+    late["titles"][0]["at"] = 5.into();
+    assert!(read(late).unwrap_err().to_string().contains("chỉ dài 1.8 giây"));
+    assert!(plan::read("{\"clips\": [,]}", "x", &|_| unreachable!()).unwrap_err().to_string().contains("dòng 1"));
+    assert_eq!(store.list().len(), 2);
+}
+
+/// The example in the guide must be one that ActionCut takes.
+#[test]
+fn the_example_in_the_plan_guide_is_right() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = make(dir.path(), "v.mp4", &["-f", "lavfi", "-i", "color=s=64x36:r=10:d=20", "-c:v", "libx264", "-pix_fmt", "yuv420p"]);
+    let song = make(dir.path(), "s.wav", &["-f", "lavfi", "-i", "sine=d=1"]);
+    let json = plan::GUIDE.split("```json").nth(1).unwrap().split("```").next().unwrap();
+    let p = plan::read(json, "", &|f| Ok(if f.ends_with(".mp3") { song.clone() } else { video.clone() })).unwrap();
+    assert_eq!((p.name.as_str(), p.clips.len(), p.titles.len(), p.music.len()), ("Chuyến đi Đà Lạt", 2, 1, 1));
 }

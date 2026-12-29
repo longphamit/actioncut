@@ -92,6 +92,9 @@ pub struct App {
     new_shape: usize,
     new_fps: u32,
     delete_project: Option<String>,
+    importing: bool,
+    /// Why a plan was not loaded.
+    plan_error: Option<String>,
     export_final: bool,
     export_codec: usize,
     export_size: u32,
@@ -148,6 +151,8 @@ impl App {
             new_shape: 0,
             new_fps: 30,
             delete_project: None,
+            importing: false,
+            plan_error: None,
             export_final: true,
             export_codec: 0,
             export_size: 0,
@@ -446,6 +451,17 @@ impl App {
                     let texture = picture.map(|i| ctx.load_texture("thumb", i, Default::default()));
                     self.thumbs.insert((p, t), texture);
                 }
+                Done::Plan(result) => {
+                    self.importing = false;
+                    match result {
+                        Ok(name) => {
+                            self.dialog = Dialog::None;
+                            self.open_project(&name);
+                            self.say(Ok(format!("Đã nạp kế hoạch thành project {name}. Xem thử rồi bấm Xuất video.")));
+                        }
+                        Err(e) => self.plan_error = Some(e),
+                    }
+                }
             }
         }
         if let Some(p) = self.player.picture() {
@@ -467,6 +483,38 @@ impl App {
         }
     }
 
+    fn import_plan(&mut self, file: PathBuf) {
+        if !self.importing {
+            self.importing = true;
+            self.loader.ask_again(Job::Plan(file, self.store.dir.clone(), self.files.clone()));
+        }
+    }
+
+    fn plan_button(&mut self, ui: &mut egui::Ui) {
+        let name = if self.importing { "Đang nạp..." } else { "Nhập JSON" };
+        let b = ui.add_enabled(!self.importing, egui::Button::new(name)).on_hover_text("Mở file kế hoạch do AI viết thành một project mới");
+        if b.clicked()
+            && let Some(f) = rfd::FileDialog::new().add_filter("Kế hoạch JSON", &["json"]).pick_file()
+        {
+            self.import_plan(f);
+        }
+    }
+
+    /// The format for an agent, with the videos in the library so that it can name them.
+    fn plan_guide(&self) -> String {
+        let mut text = String::from(crate::plan::GUIDE);
+        text += "\n## Video và nhạc trong thư viện\n\n";
+        for f in self.files.iter().take(200) {
+            text += &format!("- {}", f.display());
+            match self.infos.get(f) {
+                Some(i) if i.has_video => text += &format!(" ({:.1} giây, {}x{}, {:.0} fps)\n", i.duration, i.width, i.height, i.fps),
+                Some(i) => text += &format!(" ({:.1} giây, chỉ có tiếng)\n", i.duration),
+                None => text += "\n",
+            }
+        }
+        text + "\n## Yêu cầu của người dùng\n\n"
+    }
+
     /// Files or folders from outside, dropped on the window or chosen in a dialog.
     fn import(&mut self, path: PathBuf) {
         let path = dunce::canonicalize(&path).unwrap_or(path);
@@ -476,6 +524,8 @@ impl App {
                 self.remember();
             }
             self.loader.ask_again(Job::Scan(path));
+        } else if media::has_ext(&path, &["json"]) {
+            self.import_plan(path);
         } else if media::has_ext(&path, media::VIDEO_EXT) || media::has_ext(&path, AUDIO_EXT) {
             if self.open && self.p.auto_size && self.p.clips.is_empty() && self.pending_size.is_none()
                 && media::has_ext(&path, media::VIDEO_EXT)
@@ -560,6 +610,7 @@ impl App {
             if ui.button("Project mới").clicked() {
                 self.dialog = Dialog::New;
             }
+            self.plan_button(ui);
             ui.separator();
             let (undo, redo) = if self.open { self.store.can_step(&self.p.name) } else { (false, false) };
             if ui.add_enabled(undo, egui::Button::new("Hoàn tác")).on_hover_text("Ctrl+Z").clicked() {
@@ -598,6 +649,11 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("+ Dự án mới").clicked() {
                     self.dialog = Dialog::New;
+                }
+                self.plan_button(ui);
+                if ui.button("Chép mẫu cho AI").on_hover_text("Chép cách viết file JSON và danh sách video trong thư viện, để dán cho AI").clicked() {
+                    ui.ctx().copy_text(self.plan_guide());
+                    self.say(Ok("Đã chép. Dán cho AI rồi viết thêm yêu cầu của bạn.".into()));
                 }
             });
         });
@@ -991,6 +1047,24 @@ impl App {
                 if close || m.should_close() {
                     self.dialog = Dialog::None;
                 }
+            }
+        }
+        if let Some(e) = self.plan_error.clone() {
+            let m = egui::Modal::new(egui::Id::unique("plan_error")).show(ctx, |ui| {
+                ui.set_width(520.0);
+                ui.heading("Chưa nạp được file JSON");
+                ui.add_space(8.0);
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| ui.label(&e));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Chép lỗi để gửi cho AI").clicked() {
+                        ui.ctx().copy_text(e.clone());
+                    }
+                    ui.button("Đóng").clicked()
+                }).inner
+            });
+            if m.inner || m.should_close() {
+                self.plan_error = None;
             }
         }
         if let Some(name) = self.delete_project.clone() {

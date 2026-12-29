@@ -112,6 +112,8 @@ fn headline(e: &Entry, p: &Project) -> String {
         "white_balance" => format!("Cân bằng trắng {}", item()),
         "get_project" => "Đọc project".into(),
         "create_project" => "Tạo project".into(),
+        "plan_format" => "Xem mẫu file kế hoạch".into(),
+        "import_plan" => "Nạp file kế hoạch".into(),
         "delete_project" => "Ẩn project".into(),
         "set_project_size" => "Đổi khung hình".into(),
         "add_clips" => "Thêm clip".into(),

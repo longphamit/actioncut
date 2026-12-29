@@ -1,6 +1,8 @@
 //! Slow file work for the window: finding media, probing it and making thumbnails.
 
 use crate::look;
+use crate::model::Store;
+use crate::plan;
 use crate::media::{self, MediaInfo};
 use eframe::egui;
 use std::collections::HashSet;
@@ -17,6 +19,8 @@ pub enum Job {
     Probe(PathBuf),
     /// Time in tenths of a second.
     Thumb(PathBuf, u32),
+    /// A plan file, where projects are kept, and the library to look for files in.
+    Plan(PathBuf, PathBuf, Vec<PathBuf>),
 }
 
 pub enum Done {
@@ -24,6 +28,8 @@ pub enum Done {
     Files(PathBuf, Vec<PathBuf>),
     Info(PathBuf, Result<MediaInfo, String>),
     Thumb(PathBuf, u32, Option<egui::ColorImage>),
+    /// The name of the new project.
+    Plan(Result<String, String>),
 }
 
 type Queue = Arc<(Mutex<Vec<Job>>, Condvar)>;
@@ -85,12 +91,21 @@ fn work(queue: Queue, send: Sender<Done>, ctx: egui::Context) {
                 let picture = thumb(&p, t);
                 Done::Thumb(p, t, picture)
             }
+            Job::Plan(file, projects, library) => Done::Plan(load_plan(&file, projects, &library).map_err(|e| format!("{e:#}"))),
         };
         if send.send(done).is_err() {
             return; // the window is closed
         }
         ctx.request_repaint();
     }
+}
+
+fn load_plan(file: &Path, projects: PathBuf, library: &[PathBuf]) -> anyhow::Result<String> {
+    let text = std::fs::read_to_string(file).map_err(|_| anyhow::anyhow!("Không đọc được {}. File phải là chữ UTF-8.", file.display()))?;
+    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    let folder = file.parent().unwrap_or(Path::new(""));
+    let p = plan::read(&text, &name, &|f| plan::find(folder, library, f))?;
+    Ok(plan::create(&Store { dir: projects }, p)?.name)
 }
 
 fn thumb(p: &Path, t: u32) -> Option<egui::ColorImage> {

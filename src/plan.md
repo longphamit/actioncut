@@ -1,0 +1,68 @@
+# Viết file kế hoạch edit cho ActionCut
+
+Bạn là người dựng phim. Hãy xem video gốc, lên kế hoạch, rồi trả về **một file `.json`** theo mẫu dưới đây. Người dùng sẽ bấm **Nhập JSON** trong ActionCut, xem thử và xuất video. Không cần điều khiển từng bước.
+
+## Cách làm
+
+1. Xem video gốc trước khi chọn đoạn. Nếu có công cụ ActionCut (MCP), dùng `analyze_media` và `view_media`; mỗi video chỉ cần vài khung hình. Nếu bạn không xem được video, hãy nói rõ với người dùng, đừng đoán nội dung.
+2. Chọn đoạn hay, sắp thứ tự, rồi thêm màu, tốc độ, chữ, nhạc.
+3. Ghi JSON chuẩn: không chú thích, không dấu phẩy thừa, mã UTF-8.
+
+## Mẫu
+
+```json
+{
+  "name": "Chuyến đi Đà Lạt",
+  "clips": [
+    { "file": "D:/video/DJI_0001.MP4", "start": 12.0, "end": 18.5, "look": "warm", "fade_in": 0.5 },
+    { "file": "D:/video/DJI_0002.MP4", "start": 3.0, "end": 9.0, "speed": 0.5, "mute": true,
+      "color": { "exposure": 0.3, "contrast": 1.1, "saturation": 1.15 },
+      "transition": { "kind": "dissolve", "duration": 0.5 } }
+  ],
+  "titles": [
+    { "text": "Đà Lạt 2026", "at": 0.5, "duration": 3, "place": "center", "size": 9 }
+  ],
+  "music": [
+    { "file": "D:/nhac/nen.mp3", "volume_db": -12, "duck_db": 8 }
+  ]
+}
+```
+
+## Quy tắc
+
+- Mọi thời gian tính bằng giây. `start` và `end` của clip là vị trí trong **video gốc**. `at` của chữ, nhạc, lớp trên và `start`/`end` của phụ đề là vị trí trên **video đã ghép**.
+- Các clip nối liền nhau theo thứ tự trong danh sách. Một clip dài `(end - start) / speed` giây. Chuyển cảnh làm clip chồng lên clip trước, nên video ngắn đi đúng bằng thời gian chuyển cảnh.
+- `at` phải nằm trong độ dài video đã ghép.
+- `file` nên là đường dẫn đầy đủ, dùng dấu `/`. Nếu chỉ biết tên file, ghi đúng tên; ActionCut tìm trong thư viện và cạnh file JSON.
+- Chỉ ghi những gì cần đổi. Mục bỏ trống dùng giá trị mặc định. Tên mục viết sai sẽ bị báo lỗi, và file có lỗi thì không nạp phần nào.
+
+## Các mục
+
+**Ngoài cùng:** `name`, `clips` (bắt buộc), `overlays`, `titles`, `music`, `subtitles`; `width` và `height` (ghi cả hai, bỏ trống thì theo video đầu tiên; dọc là 1080 và 1920); `fps` (24, 25, 30, 50, 60, 23.976, 29.97, 59.94; bỏ trống thì theo video đầu tiên); `target_lufs` (độ to của tiếng, mặc định -14, `null` là giữ nguyên).
+
+**Clip:**
+
+| Mục | Giá trị |
+|---|---|
+| `file` | bắt buộc |
+| `start`, `end` | giây trong video gốc, mặc định cả file |
+| `speed` | 0.05 đến 100; 0.5 là chậm một nửa, 2 là nhanh gấp đôi |
+| `volume_db`, `mute` | -60 đến 30; `true` là tắt tiếng |
+| `fit` | `fill` (cắt cho đầy khung), `fit` (viền đen), `blur` (nền mờ) |
+| `focus_x`, `focus_y` | 0 đến 1, phần giữ lại khi cắt khung; 0.5 là giữa |
+| `zoom`, `zoom_end` | 0.1 đến 4; khác nhau thì hình phóng dần |
+| `color` | `exposure` -4 đến 4; `contrast` 0.2 đến 3 và `saturation` 0 đến 3 (1 là giữ nguyên); `temperature`, `tint`, `highlights`, `shadows` -1 đến 1 (0 là giữ nguyên) |
+| `look`, `look_strength` | `none`, `cinematic`, `warm`, `cool`, `vintage`, `vibrant`, `black_white`; độ mạnh 0 đến 1 |
+| `curves` | `all`, `red`, `green`, `blue`, mỗi mục là danh sách điểm `[vào, ra]` từ 0 đến 1, tối đa 16 điểm |
+| `lut` | đường dẫn file `.cube`; footage D-Log M xám nhạt cần LUT trước khi chỉnh màu |
+| `denoise`, `sharpen` | 0 đến 1; 0 đến 2. Nên dùng nhẹ: 0.2 đến 0.4 và 0.3 đến 0.7 |
+| `transition` | `kind`: `dissolve`, `dip_black`, `wipe`, `slide`; `duration` tối đa 10. Là chuyển cảnh từ clip trước sang clip này |
+| `fade_in`, `fade_out` | giây, hiện dần từ đen và tối dần |
+
+**Lớp trên (`overlays`):** `at`; `rect` là `[x, y, rộng, cao]` theo tỷ lệ khung, mặc định `[0, 0, 1, 1]`; `clip` là một clip như trên. Thường nên đặt `"mute": true` cho clip này.
+
+**Chữ (`titles`):** `text` và `at` bắt buộc; `duration` (3); `place`: `top`, `center`, `bottom`, `top_left`, `top_right`, `bottom_left`, `bottom_right`; `size` 1 đến 50, phần trăm cạnh ngắn của khung (7); `color` dạng `#rrggbb`; `bold` (true); `background` là nền tối sau chữ (false); `fade` (0.3); `font`.
+
+**Nhạc (`music`):** `file` bắt buộc; `at` (0); `start` là vị trí bắt đầu trong file nhạc (0); `duration` (đến hết video); `volume_db` (-12); `fade_in` (0.5); `fade_out` (2); `repeat` (true); `duck_db` là số dB giảm nhạc khi clip có tiếng to (0 là tắt).
+
+**Phụ đề (`subtitles`):** danh sách `{ "start": 1.0, "end": 2.5, "text": "..." }`.

@@ -267,6 +267,18 @@ pub struct Project {
     pub target_lufs: Option<f64>,
 }
 
+/// The exact rate for a usual number of frames per second.
+pub fn frame_rate(fps: f64) -> Result<(u32, u32)> {
+    for (value, rate) in [(23.976, (24000, 1001)), (29.97, (30000, 1001)), (59.94, (60000, 1001))] {
+        if (fps - value).abs() < 0.01 {
+            return Ok(rate);
+        }
+    }
+    if fps.fract().abs() < 1e-6 && (1.0..=240.0).contains(&fps) {
+        return Ok((fps as u32, 1));
+    }
+    bail!("fps {fps} is not supported");
+}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placed {
     pub index: usize,

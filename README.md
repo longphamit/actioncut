@@ -35,6 +35,14 @@ Tự build (cần [Rust](https://rustup.rs)): `cargo install --path . --locked`.
 - Quay D-Log M thì tải LUT "D-Log M to Rec.709" từ [trang tải của DJI](https://www.dji.com/osmo-action-5-pro/downloads), đặt file `.cube` trong thư mục video.
 - Muốn slow motion mượt trong video 30 fps: quay 120 fps, đặt tốc độ 0.25.
 
+## Để AI viết kế hoạch, bạn chỉ nhập và xuất
+
+1. Ở Trang chủ, bấm **Chép mẫu cho AI** và dán cho AI, kèm yêu cầu của bạn. Với Claude hay agent khác đã kết nối MCP thì chỉ cần nói: "Xem video này, lên kế hoạch và viết file JSON cho ActionCut".
+2. AI xem video gốc rồi trả về một file `.json` có ghép clip, tốc độ, màu, chữ, nhạc, chuyển cảnh.
+3. Bấm **Nhập JSON** (hoặc kéo file vào cửa sổ), xem thử, rồi bấm **Xuất video**.
+
+File được kiểm tra trước khi nạp. Có lỗi thì không nạp phần nào và ActionCut liệt kê mọi lỗi, bấm **Chép lỗi để gửi cho AI** để nhờ sửa. Mỗi lần nhập tạo một project mới, không đè project cũ. Nếu AI chỉ ghi tên file, ActionCut tìm trong thư viện, nên hãy thêm thư mục chứa video trước. Mẫu đầy đủ: [src/plan.md](src/plan.md).
+
 ## Agent làm được gì
 
 Tìm camera DJI qua Bluetooth đang thử nghiệm: trong thư viện mở “Camera DJI (thử nghiệm)” và bấm “Tìm camera”, hoặc agent gọi `discover_cameras`. Danh sách dựa trên tên Bluetooth, có thể bỏ sót hoặc nhận nhầm thiết bị. Tính năng này chưa ghép đôi, chưa kết nối Wi-Fi và chưa tải được video; chưa thử với camera thật. Trên macOS cần cấp quyền Bluetooth khi hệ thống yêu cầu.
@@ -42,6 +50,7 @@ Tìm camera DJI qua Bluetooth đang thử nghiệm: trong thư viện mở “Ca
 | Việc | Công cụ |
 |---|---|
 | Xem footage | `list_media`, `view_media`, `analyze_media`, `read_video`, `measure` |
+| Nạp cả kế hoạch một lần | `plan_format`, `import_plan` |
 | Dựng | `list_projects`, `create_project`, `get_project`, `set_project_size`, `delete_project`, `add_clips`, `edit_clips`, `white_balance`, `move_clip`, `split_clip`, `remove_items`, `undo`, `redo` |
 | Thêm lớp | `add_overlay` (B-roll, hình trong hình), `add_titles`, `set_subtitles`, `add_music` |
 | Kiểm tra và xuất | `preview`, `compare`, `render`, `render_status`, `cancel_render`, `status` |

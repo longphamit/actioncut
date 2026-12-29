@@ -53,6 +53,7 @@ người --> app/, edit.rs -------------------------------------+
 | File | Việc |
 |---|---|
 | `src/model.rs` | Kiểu dữ liệu project, xếp timeline (`layout`), lưu, khoá file, undo/redo (`Store`), đọc SRT |
+| `src/plan.rs`, `src/plan.md` | Đọc và kiểm tra file kế hoạch JSON, lưu thành project mới; bản mô tả mẫu cho AI |
 | `src/render.rs` | Giải mã, khung hình, chuyển cảnh, lớp trên, chữ, xuất MP4 (`Renderer`, `export`) |
 | `src/audio.rs` | Trộn tiếng 48 kHz, hạ nhạc khi có tiếng, limiter, chuẩn âm lượng |
 | `src/grade.rs` | LUT 3D `.cube` và chỉnh màu trên RGB 16-bit |
@@ -84,6 +85,7 @@ người --> app/, edit.rs -------------------------------------+
 - Xem thử và bản nháp dùng `.LRF`; bản cuối luôn dùng file gốc.
 - Hình xử lý ở 16-bit để giữ footage 10-bit. Đừng hạ xuống 8-bit giữa chừng.
 - Các bước hình chạy theo thứ tự: giảm nhiễu, LUT, sáng/cân trắng/tương phản, vùng sáng/tối, đậm màu, đường cong, làm nét.
+- Trường mới trong `model.rs` tự có trong file kế hoạch; thêm giới hạn giá trị vào `range`/`choices` của `plan.rs` và ghi vào `plan.md`.
 - Trường mới của clip mà làm đổi hình thì phải thêm vào `Clip::uncorrect` và vào chỗ so sánh trong `Renderer::update`.
 - MCP chỉ đọc file trong các thư mục được phép. Đường dẫn mới từ agent phải đi qua phần kiểm tra có sẵn trong `mcp.rs`.
 - `actioncut mcp` và `actioncut-mcp` dùng stdout cho giao thức. Không `println!` trong phần đó.
@@ -94,7 +96,9 @@ người --> app/, edit.rs -------------------------------------+
 - Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
 
-## Trạng thái (28/12/2026, bản 0.3.1)
+## Trạng thái (29/12/2026, bản 0.3.2)
+
+Bản 0.3.2: nhập file kế hoạch JSON (nút Nhập JSON, kéo thả, "Chép mẫu cho AI"; MCP `plan_format`, `import_plan`). Trên Windows, `cargo test` qua 45 test, gồm nạp kế hoạch rồi xuất bản nháp với video giả lập. Chưa mở cửa sổ để bấm thử theo yêu cầu chủ dự án, chưa thử với kế hoạch do AI viết từ footage thật.
 
 Đang thử nghiệm tìm thiết bị DJI/Osmo qua Bluetooth trên Windows và macOS, trong thư viện và MCP `discover_cameras`. Chỉ nhận diện theo tên quảng bá; chưa ghép đôi, kết nối Wi-Fi hay tải file, chưa thử với camera thật. Không coi kết quả quét là xác nhận tương thích. Trên Windows, `cargo test` qua 43 test; chưa mở thử cửa sổ theo yêu cầu chủ dự án, chưa build bộ cài cho phần thử nghiệm này, chưa thử trên macOS.
 
