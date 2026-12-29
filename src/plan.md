@@ -34,6 +34,7 @@ Bạn là người dựng phim. Hãy xem video gốc, lên kế hoạch, rồi t
 - Các clip nối liền nhau theo thứ tự trong danh sách. Một clip dài `(end - start) / speed` giây. Chuyển cảnh làm clip chồng lên clip trước, nên video ngắn đi đúng bằng thời gian chuyển cảnh.
 - `at` phải nằm trong độ dài video đã ghép.
 - `file` nên là đường dẫn đầy đủ, dùng dấu `/`. Nếu chỉ biết tên file, ghi đúng tên; ActionCut tìm trong thư viện và cạnh file JSON.
+- Mỗi file JSON là một phương án dựng trọn vẹn. Người dùng có thể nhập nhiều file vào một dự án, xem thử từng file rồi chọn một. Nếu được nhờ làm nhiều phương án, viết mỗi phương án một file và đặt tên file dễ phân biệt.
 - Chỉ ghi những gì cần đổi. Mục bỏ trống dùng giá trị mặc định. Tên mục viết sai sẽ bị báo lỗi, và file có lỗi thì không nạp phần nào.
 
 ## Các mục

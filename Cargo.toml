@@ -1,6 +1,6 @@
 [package]
 name = "actioncut"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2024"
 description = "Video editor engine in Rust that agents drive over MCP, tuned for DJI action camera footage"
 
@@ -21,7 +21,7 @@ cpal = { version = "0.18", optional = true }
 dirs = "6"
 dunce = "1"
 ebur128 = "0.1"
-eframe = { version = "0.38", optional = true, default-features = false, features = ["default_fonts", "glow", "wgpu", "x11", "wayland"] }
+eframe = { version = "0.38", optional = true, default-features = false, features = ["clipboard", "default_fonts", "glow", "wgpu", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 log = { version = "0.4", optional = true }
 rayon = "1"

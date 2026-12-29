@@ -207,6 +207,17 @@ struct PlanArgs {
     plan: String,
     /// Name of the new project, if the plan has none.
     project: Option<String>,
+    /// Add it to this project as another version to choose from, instead of making a new project. It is shown once the person ticks it, or with use_plan.
+    add_to: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct UsePlanArgs {
+    project: String,
+    /// Id from `plans` in the project.
+    plan: u32,
+    /// true shows this one instead of the one used now, false takes it out and keeps it for later.
+    used: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -750,6 +761,7 @@ fn describe(p: &Project) -> Value {
         "project": p.name, "revision": p.revision, "size": [p.width, p.height], "auto_size_pending": p.auto_size, "fps": round(p.fps()),
         "duration": round(p.seconds(p.total_frames())), "target_lufs": p.target_lufs,
         "clips": clips, "overlays": overlays, "titles": p.titles, "music": p.music, "subtitles": p.subtitles.len(),
+        "plans": p.plans.iter().map(|x| json!({"id": x.id, "name": x.name, "used": x.used})).collect::<Vec<_>>(),
     })
 }
 
@@ -891,10 +903,18 @@ impl Server {
         reply(
             blocking(move || {
                 let p = plan::read(&a.plan, a.project.as_deref().unwrap_or(""), &|f| s.allowed(f))?;
-                Ok(describe(&plan::create(&s.store, p)?))
+                match a.add_to {
+                    Some(to) => s.change(&to, |old| Ok(json!({"plan": plan::add(old, &p.name.clone(), p)}))),
+                    None => Ok(describe(&plan::create_from(&s.store, vec![(p.name.clone(), p)])?)),
+                }
             })
             .await,
         )
+    }
+
+    #[tool(description = "Choose which imported plan the edit shows. Plans are alternative versions of the video: using one takes the other out. Changes made to each are kept.")]
+    async fn use_plan(&self, Parameters(a): Parameters<UsePlanArgs>) -> Reply {
+        reply(self.shared.change(&a.project, |p| plan::set_used(p, a.plan, a.used).map(|()| Value::Null)))
     }
 
     #[tool(description = "Read a project: every item with its id and timeline position.", annotations(read_only_hint = true))]
@@ -1036,6 +1056,7 @@ impl Server {
                     background: t.background.unwrap_or(false),
                     fade: t.fade.unwrap_or(0.3),
                     font: t.font,
+                    plan: None,
                 };
                 if text::parse_color(&t.color).is_none() {
                     bail!("color {:?} is not #rrggbb", t.color);
@@ -1090,6 +1111,7 @@ impl Server {
                         fade_out: a.fade_out.unwrap_or(2.0),
                         repeat: a.repeat.unwrap_or(true),
                         duck_db: a.duck_db.unwrap_or(0.0),
+                        plan: None,
                     };
                     let positive = [m.at, m.start, m.fade_in, m.fade_out, m.duck_db].iter().all(|v| v.is_finite() && *v >= 0.0);
                     if !info.has_audio || !positive || m.start >= info.duration || !(-60.0..=30.0).contains(&m.volume_db) || m.duration.is_some_and(|d| !(d > 0.0)) {

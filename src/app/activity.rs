@@ -114,6 +114,7 @@ fn headline(e: &Entry, p: &Project) -> String {
         "create_project" => "Tạo project".into(),
         "plan_format" => "Xem mẫu file kế hoạch".into(),
         "import_plan" => "Nạp file kế hoạch".into(),
+        "use_plan" => "Chọn file JSON để dùng".into(),
         "delete_project" => "Ẩn project".into(),
         "set_project_size" => "Đổi khung hình".into(),
         "add_clips" => "Thêm clip".into(),

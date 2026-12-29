@@ -73,12 +73,16 @@ impl Reader<'_> {
             return self.wrong(at, "phải nằm trong ngoặc { }");
         };
         for (key, v) in given {
+            // Ids are given anew, and a saved project says which plan an item came from.
+            if key == "id" || key == "plan" {
+                continue;
+            }
             let here = format!("{at} > {key}");
             let Some(old) = plain.get_mut(key) else {
                 self.wrong(&here, "ActionCut không có mục này, xem lại tên");
                 continue;
             };
-            if v.is_null() || key == "id" {
+            if v.is_null() {
                 continue;
             }
             if key == "transition" {
@@ -197,6 +201,7 @@ impl Reader<'_> {
             fade_out: 2.0,
             repeat: true,
             duck_db: 0.0,
+            plan: None,
         };
         let mut plain = json!(plain);
         self.fill(at, &mut plain, &given);
@@ -225,6 +230,7 @@ impl Reader<'_> {
             background: false,
             fade: 0.3,
             font: None,
+            plan: None,
         };
         let mut plain = json!(plain);
         self.fill(at, &mut plain, given);
@@ -325,6 +331,7 @@ pub fn read(text: &str, name: &str, open: Open) -> Result<Project> {
     let mut p: Project = r.finish("project", head).unwrap_or(start);
     p.name = folder_name(&p.name);
     (p.format, p.revision, p.next_id, p.auto_size) = (1, 0, 1, false);
+    p.plans.clear();
     if quiet {
         p.target_lufs = None;
     }
@@ -416,4 +423,140 @@ pub fn create(store: &Store, mut p: Project) -> Result<Project> {
     }
     store.create(&p)?;
     Ok(p)
+}
+
+/// A new project with one or more plans to choose from. The first gives its name and is used.
+pub fn create_from(store: &Store, plans: Vec<(String, Project)>) -> Result<Project> {
+    let first = &plans.first().ok_or_else(|| anyhow!("Chưa chọn file nào"))?.1;
+    let mut p = Project::new(&first.name, first.width, first.height, (first.fps_num, first.fps_den));
+    p.target_lufs = first.target_lufs;
+    for (name, plan) in plans {
+        add(&mut p, &name, plan);
+    }
+    create(store, p)
+}
+
+/// Adds a plan to the choices of a project. It is used at once only if no other is.
+pub fn add(p: &mut Project, name: &str, from: Project) -> u32 {
+    let id = p.take_id();
+    let own = Some(id);
+    let mut new = Plan {
+        id,
+        name: name.into(),
+        used: false,
+        index: p.clips.len(),
+        size: [from.width, from.height],
+        fps: [from.fps_num, from.fps_den],
+        target_lufs: from.target_lufs,
+        clips: from.clips,
+        overlays: from.overlays,
+        titles: from.titles,
+        music: from.music,
+        subtitles: from.subtitles,
+    };
+    for c in new.clips.iter_mut().chain(new.overlays.iter_mut().map(|o| &mut o.clip)) {
+        (c.id, c.plan) = (p.take_id(), own);
+    }
+    for t in &mut new.titles {
+        (t.id, t.plan) = (p.take_id(), own);
+    }
+    for m in &mut new.music {
+        (m.id, m.plan) = (p.take_id(), own);
+    }
+    for c in &mut new.subtitles {
+        c.plan = own;
+    }
+    p.plans.push(new);
+    if !p.plans.iter().any(|x| x.used) {
+        let _ = set_used(p, id, true);
+    }
+    id
+}
+
+/// Changes only the main track. What lies over a clip moves along with it, except music added by hand.
+fn with_clips(p: &mut Project, change: impl FnOnce(&mut Vec<Clip>)) {
+    let places = |p: &Project| -> Vec<(u32, i64, i64)> { p.layout().iter().map(|l| (p.clips[l.index].id, l.start, l.start + l.len)).collect() };
+    let old = places(p);
+    change(&mut p.clips);
+    let new = places(p);
+    let fps = p.fps();
+    let moved = |at: f64| {
+        let frame = (at * fps).round() as i64;
+        let under = old.iter().rev().find(|o| frame >= o.1 && frame < o.2);
+        under.and_then(|o| new.iter().find(|n| n.0 == o.0).map(|n| (n.1 - o.1) as f64 / fps)).unwrap_or(0.0)
+    };
+    for at in p.overlays.iter_mut().map(|o| &mut o.at).chain(p.titles.iter_mut().map(|t| &mut t.at)) {
+        *at = (*at + moved(*at)).max(0.0);
+    }
+    for m in p.music.iter_mut().filter(|m| m.plan.is_some()) {
+        m.at = (m.at + moved(m.at)).max(0.0);
+    }
+    for c in &mut p.subtitles {
+        let by = moved(c.start).max(-c.start);
+        (c.start, c.end) = (c.start + by, c.end + by);
+    }
+}
+
+fn take<T>(list: &mut Vec<T>, own: impl Fn(&T) -> bool) -> Vec<T> {
+    let (taken, left) = std::mem::take(list).into_iter().partition(|x| own(x));
+    *list = left;
+    taken
+}
+
+/// Where a plan begins in the edit: the number of its first clip, and its time.
+fn beginning(p: &Project, id: u32) -> Option<(usize, f64)> {
+    p.layout().iter().find(|l| p.clips[l.index].plan == Some(id)).map(|l| (l.index, p.seconds(l.start)))
+}
+
+/// Puts a plan's items into the edit in place of the plan used before, or takes them out and keeps them for later.
+pub fn set_used(p: &mut Project, id: u32, used: bool) -> Result<()> {
+    let n = p.plans.iter().position(|x| x.id == id).ok_or_else(|| anyhow!("không có file JSON {id} trong dự án"))?;
+    if p.plans[n].used == used {
+        return Ok(());
+    }
+    let own = Some(id);
+    let mut plan = p.plans[n].clone();
+    plan.used = used;
+    if used {
+        let mut at = plan.index;
+        if let Some(other) = p.plans.iter().position(|x| x.used) {
+            set_used(p, p.plans[other].id, false)?;
+            at = p.plans[other].index;
+        }
+        let at = at.min(p.clips.len());
+        ([p.width, p.height], [p.fps_num, p.fps_den], p.target_lufs, p.auto_size) = (plan.size, plan.fps, plan.target_lufs, false);
+        let clips = std::mem::take(&mut plan.clips);
+        with_clips(p, |list| drop(list.splice(at..at, clips)));
+        let start = beginning(p, id).map_or(0.0, |b| b.1);
+        let on = |at: f64| (at + start).max(0.0);
+        p.overlays.extend(plan.overlays.drain(..).map(|o| Overlay { at: on(o.at), ..o }));
+        p.titles.extend(plan.titles.drain(..).map(|t| Title { at: on(t.at), ..t }));
+        p.music.extend(plan.music.drain(..).map(|m| Music { at: on(m.at), ..m }));
+        p.subtitles.extend(plan.subtitles.drain(..).map(|c| Cue { start: on(c.start), end: on(c.end), ..c }));
+        p.subtitles.sort_by(|a, b| a.start.total_cmp(&b.start));
+    } else {
+        let (index, start) = beginning(p, id).unwrap_or((p.clips.len(), 0.0));
+        plan.index = index;
+        (plan.size, plan.fps, plan.target_lufs) = ([p.width, p.height], [p.fps_num, p.fps_den], p.target_lufs);
+        plan.overlays = take(&mut p.overlays, |o| o.clip.plan == own);
+        plan.titles = take(&mut p.titles, |t| t.plan == own);
+        plan.music = take(&mut p.music, |m| m.plan == own);
+        plan.subtitles = take(&mut p.subtitles, |c| c.plan == own);
+        plan.overlays.iter_mut().for_each(|o| o.at -= start);
+        plan.titles.iter_mut().for_each(|t| t.at -= start);
+        plan.music.iter_mut().for_each(|m| m.at -= start);
+        for c in &mut plan.subtitles {
+            (c.start, c.end) = (c.start - start, c.end - start);
+        }
+        with_clips(p, |list| plan.clips = take(list, |c| c.plan == own));
+    }
+    p.plans[n] = plan;
+    Ok(())
+}
+
+/// Takes a plan and everything it brought out of the project. The JSON file itself stays.
+pub fn forget(p: &mut Project, id: u32) -> Result<()> {
+    set_used(p, id, false)?;
+    p.plans.retain(|x| x.id != id);
+    Ok(())
 }

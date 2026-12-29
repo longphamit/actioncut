@@ -30,6 +30,9 @@ use timeline::{Drag, time_text};
 struct Memory {
     folders: Vec<PathBuf>,
     project: Option<String>,
+    /// Files the person took off the library list.
+    #[serde(default)]
+    hidden: Vec<PathBuf>,
 }
 
 fn memory_file() -> Option<PathBuf> {
@@ -70,6 +73,7 @@ pub struct App {
     fit_timeline: bool,
 
     folders: Vec<PathBuf>,
+    hidden: Vec<PathBuf>,
     files: Vec<PathBuf>,
     infos: HashMap<PathBuf, MediaInfo>,
     broken: HashMap<PathBuf, String>,
@@ -132,6 +136,7 @@ impl App {
             scroll: 0.0,
             fit_timeline: true,
             folders,
+            hidden: memory.hidden,
             files: vec![],
             infos: HashMap::new(),
             broken: HashMap::new(),
@@ -171,7 +176,7 @@ impl App {
     }
 
     fn remember(&self) {
-        let memory = Memory { folders: self.folders[1..].to_vec(), project: self.open.then(|| self.p.name.clone()) };
+        let memory = Memory { folders: self.folders[1..].to_vec(), project: self.open.then(|| self.p.name.clone()), hidden: self.hidden.clone() };
         if let Some(f) = memory_file() {
             let _ = std::fs::create_dir_all(f.parent().unwrap());
             let _ = std::fs::write(f, serde_json::to_vec_pretty(&memory).unwrap());
@@ -378,6 +383,7 @@ impl App {
                 fade_out: 2.0,
                 repeat: true,
                 duck_db: 0.0,
+                plan: None,
             });
             Ok(())
         });
@@ -401,6 +407,7 @@ impl App {
                 background: false,
                 fade: 0.3,
                 font: None,
+                plan: None,
             });
             Ok(())
         });
@@ -434,6 +441,7 @@ impl App {
                     let own = self.store.dir.clone();
                     self.files.retain(|f| !f.starts_with(&dir));
                     self.files.extend(found.into_iter().filter(|f| !f.starts_with(&own) || dir.starts_with(&own)));
+                    self.files.retain(|f| !self.hidden.contains(f));
                     self.files.sort();
                     self.files.dedup();
                 }
@@ -454,10 +462,12 @@ impl App {
                 Done::Plan(result) => {
                     self.importing = false;
                     match result {
-                        Ok(name) => {
-                            self.dialog = Dialog::None;
-                            self.open_project(&name);
-                            self.say(Ok(format!("Đã nạp kế hoạch thành project {name}. Xem thử rồi bấm Xuất video.")));
+                        Ok((name, new)) => {
+                            if new || (self.open && self.p.name == name) {
+                                self.dialog = Dialog::None;
+                                self.open_project(&name);
+                            }
+                            self.say(Ok(format!("Đã nhập JSON vào dự án {name}. Tích từng file JSON trong Thư viện để xem và so sánh.")));
                         }
                         Err(e) => self.plan_error = Some(e),
                     }
@@ -478,25 +488,65 @@ impl App {
             self.say(Err(anyhow::anyhow!(e)));
         }
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        for f in dropped {
+        let (plans, others): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|f| media::has_ext(f, &["json"]));
+        self.import_plans(plans);
+        for f in others {
             self.import(f);
         }
     }
 
-    fn import_plan(&mut self, file: PathBuf) {
-        if !self.importing {
+    /// Into the open project, or into a new one from the start page.
+    fn import_plans(&mut self, files: Vec<PathBuf>) {
+        if !self.importing && !files.is_empty() {
+            self.save_now();
             self.importing = true;
-            self.loader.ask_again(Job::Plan(file, self.store.dir.clone(), self.files.clone()));
+            let into = self.open.then(|| self.p.name.clone());
+            self.loader.ask_again(Job::Plan(files, self.store.dir.clone(), into, self.files.clone()));
+        }
+    }
+
+    /// The imported JSON files, with a tick for those in use.
+    fn plan_list(&mut self, ui: &mut egui::Ui) {
+        let plans: Vec<(u32, String, bool)> = self.p.plans.iter().map(|x| (x.id, x.name.clone(), x.used)).collect();
+        if plans.is_empty() {
+            return;
+        }
+        ui.separator();
+        ui.strong("File JSON").on_hover_text("Mỗi file là một phương án. Tích một file để xem và dùng nó; file đang dùng sẽ tự bỏ tích.");
+        let (mut tick, mut drop) = (None, None);
+        egui::ScrollArea::vertical().id_salt("plans").max_height(120.0).show(ui, |ui| {
+            for (id, name, used) in &plans {
+                ui.push_id(id, |ui| {
+                    ui.horizontal(|ui| {
+                        let short: String = if name.chars().count() > 26 { name.chars().take(25).chain(['…']).collect() } else { name.clone() };
+                        let mut on = *used;
+                        if ui.checkbox(&mut on, short).on_hover_text(name).changed() {
+                            tick = Some((*id, on));
+                        }
+                        if ui.small_button("Xoá").on_hover_text("Bỏ file này khỏi dự án, kể cả phần đã chỉnh trong nó. File trên máy vẫn còn. Ctrl+Z để lấy lại.").clicked() {
+                            drop = Some(*id);
+                        }
+                    });
+                });
+            }
+        });
+        if let Some((id, on)) = tick {
+            self.change(|p| crate::plan::set_used(p, id, on));
+            self.fit_timeline = true;
+        }
+        if let Some(id) = drop {
+            self.change(|p| crate::plan::forget(p, id));
+            self.fit_timeline = true;
         }
     }
 
     fn plan_button(&mut self, ui: &mut egui::Ui) {
         let name = if self.importing { "Đang nạp..." } else { "Nhập JSON" };
-        let b = ui.add_enabled(!self.importing, egui::Button::new(name)).on_hover_text("Mở file kế hoạch do AI viết thành một project mới");
+        let b = ui.add_enabled(!self.importing, egui::Button::new(name)).on_hover_text("Nhập một hoặc nhiều file kế hoạch do AI viết");
         if b.clicked()
-            && let Some(f) = rfd::FileDialog::new().add_filter("Kế hoạch JSON", &["json"]).pick_file()
+            && let Some(f) = rfd::FileDialog::new().add_filter("Kế hoạch JSON", &["json"]).pick_files()
         {
-            self.import_plan(f);
+            self.import_plans(f);
         }
     }
 
@@ -521,12 +571,18 @@ impl App {
         if path.is_dir() {
             if !self.folders.contains(&path) {
                 self.folders.push(path.clone());
-                self.remember();
             }
+            // Choosing the folder again brings back what was taken off the list.
+            self.hidden.retain(|h| !h.starts_with(&path));
+            self.remember();
             self.loader.ask_again(Job::Scan(path));
         } else if media::has_ext(&path, &["json"]) {
-            self.import_plan(path);
+            self.import_plans(vec![path]);
         } else if media::has_ext(&path, media::VIDEO_EXT) || media::has_ext(&path, AUDIO_EXT) {
+            if self.hidden.contains(&path) {
+                self.hidden.retain(|h| *h != path);
+                self.remember();
+            }
             if self.open && self.p.auto_size && self.p.clips.is_empty() && self.pending_size.is_none()
                 && media::has_ext(&path, media::VIDEO_EXT)
             {
@@ -610,7 +666,6 @@ impl App {
             if ui.button("Project mới").clicked() {
                 self.dialog = Dialog::New;
             }
-            self.plan_button(ui);
             ui.separator();
             let (undo, redo) = if self.open { self.store.can_step(&self.p.name) } else { (false, false) };
             if ui.add_enabled(undo, egui::Button::new("Hoàn tác")).on_hover_text("Ctrl+Z").clicked() {
@@ -654,6 +709,12 @@ impl App {
                 if ui.button("Chép mẫu cho AI").on_hover_text("Chép cách viết file JSON và danh sách video trong thư viện, để dán cho AI").clicked() {
                     ui.ctx().copy_text(self.plan_guide());
                     self.say(Ok("Đã chép. Dán cho AI rồi viết thêm yêu cầu của bạn.".into()));
+                }
+                if ui.button("Lưu mẫu").on_hover_text("Lưu bản mẫu thành file để gửi cho AI").clicked()
+                    && let Some(f) = rfd::FileDialog::new().add_filter("Văn bản", &["md", "txt"]).set_file_name("mau-json-actioncut.md").save_file()
+                {
+                    let saved = std::fs::write(&f, self.plan_guide());
+                    self.say(saved.map(|()| format!("Đã lưu {}", f.display())).map_err(Into::into));
                 }
             });
         });
@@ -705,7 +766,13 @@ impl App {
             {
                 self.import(d);
             }
+            if self.open {
+                self.plan_button(ui);
+            }
         });
+        if self.open {
+            self.plan_list(ui);
+        }
         egui::CollapsingHeader::new("Camera DJI (thử nghiệm)").show(ui, |ui| {
             ui.label("Tìm thiết bị Bluetooth gần đây. Kết nối và tải video qua Wi-Fi đang phát triển.");
             if ui.add_enabled(!self.camera_scanning, egui::Button::new("Tìm camera")).clicked() {
@@ -726,7 +793,7 @@ impl App {
         if self.files.is_empty() {
             ui.label("Chưa có video. Bấm Thêm thư mục, hoặc kéo file từ máy thả vào cửa sổ này.");
         }
-        let mut add = None;
+        let (mut add, mut hide) = (None, None);
         const ROW: f32 = 58.0;
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, ROW, self.files.len(), |ui, range| {
             for i in range {
@@ -750,7 +817,9 @@ impl App {
                 } else if info.is_some() {
                     ui.painter().text(frame.center(), egui::Align2::CENTER_CENTER, "Nhạc", egui::FontId::proportional(13.0), Color32::from_rgb(110, 210, 160));
                 }
-                let paint = ui.painter().with_clip_rect(rect.shrink(2.0));
+                let mut words = rect.shrink(2.0);
+                words.max.x -= 24.0;
+                let paint = ui.painter().with_clip_rect(words);
                 let left = frame.right() + 8.0;
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
                 paint.text(egui::pos2(left, rect.top() + 18.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), Color32::from_gray(230));
@@ -761,6 +830,13 @@ impl App {
                     _ => "Đang đọc...".into(),
                 };
                 paint.text(egui::pos2(left, rect.top() + 38.0), egui::Align2::LEFT_CENTER, note, egui::FontId::proportional(12.0), Color32::from_gray(150));
+                let cross = egui::Rect::from_center_size(egui::pos2(rect.right() - 14.0, rect.top() + 18.0), vec2(22.0, 22.0));
+                let x = ui.interact(cross, ui.id().with(("hide", &file)), egui::Sense::click());
+                let shade = if x.hovered() { Color32::from_rgb(255, 130, 110) } else { Color32::from_gray(150) };
+                ui.painter().text(cross.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(18.0), shade);
+                if x.on_hover_text("Bỏ khỏi thư viện. File trên máy vẫn còn; bấm Thêm video để đưa lại.").clicked() {
+                    hide = Some(file.clone());
+                }
                 if info.is_some() {
                     r.dnd_set_drag_payload(file.clone());
                     if r.double_clicked() {
@@ -774,6 +850,11 @@ impl App {
         });
         if let Some(f) = add {
             self.add_clip(&f, None);
+        }
+        if let Some(f) = hide {
+            self.files.retain(|x| *x != f);
+            self.hidden.push(f);
+            self.remember();
         }
         if let (Some(f), Some(at)) = (egui::DragAndDrop::payload::<PathBuf>(ui.ctx()), ui.input(|i| i.pointer.latest_pos())) {
             let paint = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("dragged")));

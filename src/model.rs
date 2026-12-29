@@ -140,6 +140,9 @@ pub struct Clip {
     pub fade_in: f64,
     #[serde(default)]
     pub fade_out: f64,
+    /// The imported JSON plan it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<u32>,
 }
 
 impl Clip {
@@ -168,6 +171,7 @@ impl Clip {
             transition: None,
             fade_in: 0.0,
             fade_out: 0.0,
+            plan: None,
         }
     }
 
@@ -219,6 +223,9 @@ pub struct Title {
     pub fade: f64,
     #[serde(default)]
     pub font: Option<String>,
+    /// The imported JSON plan it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -236,6 +243,9 @@ pub struct Music {
     pub repeat: bool,
     /// How far to turn the music down while the clips' own sound is loud, dB. 0 is off.
     pub duck_db: f64,
+    /// The imported JSON plan it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<u32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -243,6 +253,30 @@ pub struct Cue {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    /// The imported JSON plan it came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<u32>,
+}
+
+/// An imported JSON plan: one of several ways to cut the video, of which at most one is used at a time.
+/// While it is not used, its items wait here with the changes made to them;
+/// their times then count from the start of its first clip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Plan {
+    pub id: u32,
+    pub name: String,
+    pub used: bool,
+    /// Where its clips were on the main track.
+    pub index: usize,
+    /// The frame and sound level it was made for.
+    pub size: [u32; 2],
+    pub fps: [u32; 2],
+    pub target_lufs: Option<f64>,
+    pub clips: Vec<Clip>,
+    pub overlays: Vec<Overlay>,
+    pub titles: Vec<Title>,
+    pub music: Vec<Music>,
+    pub subtitles: Vec<Cue>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -265,6 +299,9 @@ pub struct Project {
     pub subtitles: Vec<Cue>,
     /// Loudness the finished mix is brought to; None leaves it alone.
     pub target_lufs: Option<f64>,
+    /// Imported JSON plans to choose from.
+    #[serde(default)]
+    pub plans: Vec<Plan>,
 }
 
 /// The exact rate for a usual number of frames per second.
@@ -306,6 +343,7 @@ impl Project {
             music: vec![],
             subtitles: vec![],
             target_lufs: Some(-14.0),
+            plans: vec![],
         }
     }
 
@@ -635,7 +673,7 @@ pub fn parse_srt(text: &str) -> Result<Vec<Cue>> {
         };
         let text = lines.collect::<Vec<_>>().join("\n").trim().to_string();
         if !text.is_empty() && end > start {
-            cues.push(Cue { start, end, text });
+            cues.push(Cue { start, end, text, plan: None });
         }
     }
     Ok(cues)

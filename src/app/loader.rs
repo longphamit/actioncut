@@ -19,8 +19,8 @@ pub enum Job {
     Probe(PathBuf),
     /// Time in tenths of a second.
     Thumb(PathBuf, u32),
-    /// A plan file, where projects are kept, and the library to look for files in.
-    Plan(PathBuf, PathBuf, Vec<PathBuf>),
+    /// Plan files, where projects are kept, the project to add to (or a new one), and the library to look for files in.
+    Plan(Vec<PathBuf>, PathBuf, Option<String>, Vec<PathBuf>),
 }
 
 pub enum Done {
@@ -28,8 +28,8 @@ pub enum Done {
     Files(PathBuf, Vec<PathBuf>),
     Info(PathBuf, Result<MediaInfo, String>),
     Thumb(PathBuf, u32, Option<egui::ColorImage>),
-    /// The name of the new project.
-    Plan(Result<String, String>),
+    /// The project they are in now, and whether it is new.
+    Plan(Result<(String, bool), String>),
 }
 
 type Queue = Arc<(Mutex<Vec<Job>>, Condvar)>;
@@ -91,7 +91,7 @@ fn work(queue: Queue, send: Sender<Done>, ctx: egui::Context) {
                 let picture = thumb(&p, t);
                 Done::Thumb(p, t, picture)
             }
-            Job::Plan(file, projects, library) => Done::Plan(load_plan(&file, projects, &library).map_err(|e| format!("{e:#}"))),
+            Job::Plan(files, projects, into, library) => Done::Plan(load_plans(&files, projects, into, &library).map_err(|e| format!("{e:#}"))),
         };
         if send.send(done).is_err() {
             return; // the window is closed
@@ -100,12 +100,34 @@ fn work(queue: Queue, send: Sender<Done>, ctx: egui::Context) {
     }
 }
 
-fn load_plan(file: &Path, projects: PathBuf, library: &[PathBuf]) -> anyhow::Result<String> {
+fn load_plans(files: &[PathBuf], projects: PathBuf, into: Option<String>, library: &[PathBuf]) -> anyhow::Result<(String, bool)> {
+    let (mut plans, mut wrong) = (Vec::new(), Vec::new());
+    for f in files {
+        let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match read_plan(f, library) {
+            Ok(p) => plans.push((name, p)),
+            Err(e) => wrong.push(format!("{name}\n{e:#}")),
+        }
+    }
+    if !wrong.is_empty() {
+        anyhow::bail!(wrong.join("\n\n"));
+    }
+    let store = Store { dir: projects };
+    let Some(to) = into else { return Ok((plan::create_from(&store, plans)?.name, true)) };
+    store.change(&to, |p| {
+        for (name, plan) in plans {
+            plan::add(p, &name, plan);
+        }
+        Ok(())
+    })?;
+    Ok((to, false))
+}
+
+fn read_plan(file: &Path, library: &[PathBuf]) -> anyhow::Result<crate::model::Project> {
     let text = std::fs::read_to_string(file).map_err(|_| anyhow::anyhow!("Không đọc được {}. File phải là chữ UTF-8.", file.display()))?;
     let name = file.file_stem().unwrap_or_default().to_string_lossy();
     let folder = file.parent().unwrap_or(Path::new(""));
-    let p = plan::read(&text, &name, &|f| plan::find(folder, library, f))?;
-    Ok(plan::create(&Store { dir: projects }, p)?.name)
+    plan::read(&text, &name, &|f| plan::find(folder, library, f))
 }
 
 fn thumb(p: &Path, t: u32) -> Option<egui::ColorImage> {

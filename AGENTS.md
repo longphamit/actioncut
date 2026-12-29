@@ -85,6 +85,7 @@ người --> app/, edit.rs -------------------------------------+
 - Xem thử và bản nháp dùng `.LRF`; bản cuối luôn dùng file gốc.
 - Hình xử lý ở 16-bit để giữ footage 10-bit. Đừng hạ xuống 8-bit giữa chừng.
 - Các bước hình chạy theo thứ tự: giảm nhiễu, LUT, sáng/cân trắng/tương phản, vùng sáng/tối, đậm màu, đường cong, làm nét.
+- Phương án không dùng nằm trong `Project::plans`, phần đang dùng nằm trên timeline và mang `plan`. Đổi phương án phải qua `plan::set_used`.
 - Trường mới trong `model.rs` tự có trong file kế hoạch; thêm giới hạn giá trị vào `range`/`choices` của `plan.rs` và ghi vào `plan.md`.
 - Trường mới của clip mà làm đổi hình thì phải thêm vào `Clip::uncorrect` và vào chỗ so sánh trong `Renderer::update`.
 - MCP chỉ đọc file trong các thư mục được phép. Đường dẫn mới từ agent phải đi qua phần kiểm tra có sẵn trong `mcp.rs`.
@@ -96,7 +97,9 @@ người --> app/, edit.rs -------------------------------------+
 - Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
 
-## Trạng thái (29/12/2026, bản 0.3.3)
+## Trạng thái (29/12/2026, bản 0.3.4)
+
+Bản 0.3.4: một dự án giữ nhiều file JSON (`Project::plans`), mỗi file là một phương án, chỉ một file được dùng một lúc; bỏ video khỏi thư viện; sửa chép ra ngoài cửa sổ (thiếu feature `clipboard` của eframe); nút Lưu mẫu. Theo ý chủ dự án chưa chạy test và chưa bấm thử; phần đổi phương án chưa có test.
 
 Bản 0.3.3: tạo project trùng tên (kể cả tên của dự án đã xoá) thì tự thêm số, và lỗi hiện ngay trong bảng Project mới. `cargo test` qua 45 test trên Windows; chưa bấm thử trong cửa sổ.
 
