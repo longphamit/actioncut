@@ -96,7 +96,9 @@ người --> app/, edit.rs -------------------------------------+
 - Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
 
-## Trạng thái (29/12/2026, bản 0.3.2)
+## Trạng thái (29/12/2026, bản 0.3.3)
+
+Bản 0.3.3: tạo project trùng tên (kể cả tên của dự án đã xoá) thì tự thêm số, và lỗi hiện ngay trong bảng Project mới. `cargo test` qua 45 test trên Windows; chưa bấm thử trong cửa sổ.
 
 Bản 0.3.2: nhập file kế hoạch JSON (nút Nhập JSON, kéo thả, "Chép mẫu cho AI"; MCP `plan_format`, `import_plan`). Trên Windows, `cargo test` qua 45 test, gồm nạp kế hoạch rồi xuất bản nháp với video giả lập. Chưa mở cửa sổ để bấm thử theo yêu cầu chủ dự án, chưa thử với kế hoạch do AI viết từ footage thật.
 
@@ -138,5 +140,5 @@ Chưa thử: tiếng phát ra loa, footage thật từ Action 5 Pro, xuất bằ
 - Theo ý chủ dự án, Claude và ChatGPT làm chung một nhánh, ngay trên máy này (hiện là `codex/export-ui`). Commit phần của mình trước khi giao lại cho bên kia. Không sửa thẳng trên `main`.
 - Xem `git log` và `git status` trước khi bắt đầu. Không xoá hay ghi đè thay đổi chưa commit của người khác.
 - Sửa ít nhất có thể. Đừng chạy `cargo fmt` cho cả dự án, vì nó đổi hàng loạt dòng không liên quan.
-- Trước khi gộp: `cargo test` phải qua, và lỗi vừa sửa nên có test. Thay đổi giao diện thì mở cửa sổ lên xem.
+- Theo ý chủ dự án (29/12/2026): không chạy lại test mỗi lần build bộ cài, chỉ build và đóng gói; ghi rõ là chưa chạy test. Lỗi vừa sửa vẫn nên có test. Thay đổi giao diện thì mở cửa sổ lên xem.
 - Xong việc thì cập nhật phần Trạng thái và Việc còn lại ở trên. Ghi rõ điều gì đã thử thật, điều gì chưa.

@@ -710,5 +710,9 @@ mod project_tests {
         assert!(project.join("project.deleted.json").is_file());
         assert_eq!(std::fs::read(project.join("exports").join("video.mp4")).unwrap(), b"video");
         assert!(store.create(&p).is_err());
+        // The person can still use the name again: the new project gets a number.
+        assert_eq!(crate::plan::create(&store, p).unwrap().name, "test 2");
+        assert_eq!(store.list(), ["test 2"]);
+        assert!(project.join("project.deleted.json").is_file());
     }
 }

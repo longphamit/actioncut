@@ -964,9 +964,19 @@ impl App {
                             let (_, w, h) = SHAPES[self.new_shape];
                             let mut p = Project::new(self.new_name.trim(), w, h, (self.new_fps, 1));
                             p.auto_size = self.new_shape == 0;
-                            match std::fs::create_dir_all(&self.store.dir).map_err(Into::into).and_then(|_| self.store.create(&p)) {
-                                Ok(()) => {
+                            let asked = p.name.clone();
+                            // A deleted project keeps its folder, so its name is still taken and the new one gets a number.
+                            let made = match self.store.folder(&asked) {
+                                Ok(_) => crate::plan::create(&self.store, p),
+                                Err(_) => Err(anyhow::anyhow!("Tên này không dùng được. Tránh các dấu / \\ : * ? \" < > | và dấu chấm ở đầu hay cuối.")),
+                            };
+                            match made {
+                                Ok(p) => {
+                                    self.message = None;
                                     self.open_project(&p.name);
+                                    if p.name != asked {
+                                        self.say(Ok(format!("Tên {asked} đã được dùng (có thể bởi dự án đã xoá), nên dự án mới là {}", p.name)));
+                                    }
                                     self.new_name.clear();
                                     self.new_shape = 0;
                                     close = true;
@@ -976,6 +986,9 @@ impl App {
                         }
                         close |= ui.button("Huỷ").clicked();
                     });
+                    if let Some((e, false, _)) = &self.message {
+                        ui.colored_label(Color32::from_rgb(255, 130, 110), e);
+                    }
                 });
                 if close || m.should_close() {
                     self.dialog = Dialog::None;

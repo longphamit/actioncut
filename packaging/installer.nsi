@@ -10,10 +10,10 @@ OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\Programs\ActionCut"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-VIProductVersion "0.3.2.0"
+VIProductVersion "0.3.3.0"
 VIAddVersionKey "ProductName" "ActionCut"
 VIAddVersionKey "FileDescription" "ActionCut Setup"
-VIAddVersionKey "FileVersion" "0.3.2"
+VIAddVersionKey "FileVersion" "0.3.3"
 VIAddVersionKey "LegalCopyright" "ActionCut"
 
 !define MUI_WELCOMEPAGE_TEXT "ActionCut là phần mềm edit video: bạn kéo thả trong cửa sổ, hoặc để Claude edit cùng qua MCP. FFmpeg đã có sẵn trong bộ cài.$\r$\n$\r$\nKhông cần thoát Claude hay đóng ActionCut trước khi cài."
@@ -47,7 +47,7 @@ Section "ActionCut và FFmpeg" Main
   CreateShortcut "$SMPROGRAMS\ActionCut\Kết nối với Claude.lnk" "$INSTDIR\actioncut.exe" "connect --pause"
   CreateShortcut "$SMPROGRAMS\ActionCut\Gỡ cài đặt ActionCut.lnk" "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "ActionCut"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.2"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.3"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1
