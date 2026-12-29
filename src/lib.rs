@@ -16,4 +16,5 @@ pub mod plan;
 pub mod render;
 pub mod renders;
 pub mod setup;
+pub mod stock;
 pub mod text;

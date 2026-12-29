@@ -21,6 +21,19 @@ pub enum Job {
     Thumb(PathBuf, u32),
     /// Plan files, where projects are kept, the project to add to (or a new one), and the library to look for files in.
     Plan(Vec<PathBuf>, PathBuf, Option<String>, Vec<PathBuf>),
+    Rewrite(Box<Rewrite>),
+}
+
+/// A plan whose text the person changed.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Rewrite {
+    pub projects: PathBuf,
+    pub project: String,
+    pub id: u32,
+    /// The text before the change, to notice that someone else changed the plan meanwhile.
+    pub before: String,
+    pub text: String,
+    pub library: Vec<PathBuf>,
 }
 
 pub enum Done {
@@ -30,6 +43,8 @@ pub enum Done {
     Thumb(PathBuf, u32, Option<egui::ColorImage>),
     /// The project they are in now, and whether it is new.
     Plan(Result<(String, bool), String>),
+    /// The project and plan it was about.
+    Rewrite(String, u32, Result<(), String>),
 }
 
 type Queue = Arc<(Mutex<Vec<Job>>, Condvar)>;
@@ -91,6 +106,7 @@ fn work(queue: Queue, send: Sender<Done>, ctx: egui::Context) {
                 let picture = thumb(&p, t);
                 Done::Thumb(p, t, picture)
             }
+            Job::Rewrite(r) => Done::Rewrite(r.project.clone(), r.id, rewrite(&r).map_err(|e| format!("{e:#}"))),
             Job::Plan(files, projects, into, library) => Done::Plan(load_plans(&files, projects, into, &library).map_err(|e| format!("{e:#}"))),
         };
         if send.send(done).is_err() {
@@ -98,6 +114,19 @@ fn work(queue: Queue, send: Sender<Done>, ctx: egui::Context) {
         }
         ctx.request_repaint();
     }
+}
+
+/// Nothing is changed unless the whole text is right.
+fn rewrite(r: &Rewrite) -> anyhow::Result<()> {
+    let new = plan::read(&r.text, &r.project, &|f| plan::find(Path::new(""), &r.library, f))?;
+    let store = Store { dir: r.projects.clone() };
+    store.change(&r.project, |p| {
+        if plan::version(p, r.id).is_none_or(|v| plan::to_text(&v) != r.before) {
+            anyhow::bail!("Bản này vừa được chỉnh ở nơi khác, nên chưa lưu. Chép phần bạn sửa, bấm Hoàn lại để lấy nội dung mới, rồi sửa lại.");
+        }
+        plan::replace(p, r.id, new)
+    })?;
+    Ok(())
 }
 
 fn load_plans(files: &[PathBuf], projects: PathBuf, into: Option<String>, library: &[PathBuf]) -> anyhow::Result<(String, bool)> {

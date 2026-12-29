@@ -128,7 +128,7 @@ impl Reader<'_> {
             self.wrong(at, "thiếu đường dẫn file");
             return None;
         };
-        (self.open)(name).map_err(|e| self.wrong(at, format!("{e:#}"))).ok()
+        crate::stock::find(name).unwrap_or_else(|| (self.open)(name)).map_err(|e| self.wrong(at, format!("{e:#}"))).ok()
     }
 
     /// Takes `file` out of an item and reads what kind of file it is.
@@ -274,7 +274,7 @@ fn folder_name(name: &str) -> String {
         s.pop();
     }
     let s = s.trim().trim_start_matches('.').trim_end_matches(['.', ' ']);
-    if s.is_empty() { "Kế hoạch".into() } else { s.into() }
+    if s.is_empty() { "Bản dựng".into() } else { s.into() }
 }
 
 /// Finds a file named in a plan the person opens: as written, beside the plan, or by its name in the
@@ -295,9 +295,9 @@ pub fn find(folder: &Path, library: &[PathBuf], name: &str) -> Result<PathBuf> {
 /// Reads and checks a whole plan. `name` is used when the plan has none.
 pub fn read(text: &str, name: &str, open: Open) -> Result<Project> {
     let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| {
-        anyhow!("File không phải JSON đúng, lỗi ở dòng {}, cột {}. Thường là thiếu hoặc thừa dấu phẩy, ngoặc hay dấu ngoặc kép.", e.line(), e.column())
+        anyhow!("Bản chỉnh sửa viết sai định dạng JSON, lỗi ở dòng {}, cột {}. Thường là thiếu hoặc thừa dấu phẩy, ngoặc hay dấu ngoặc kép.", e.line(), e.column())
     })?;
-    let Value::Object(mut top) = v else { bail!("File JSON phải bắt đầu bằng dấu {{ và có mục clips.") };
+    let Value::Object(mut top) = v else { bail!("Bản chỉnh sửa phải bắt đầu bằng dấu {{ và có mục clips.") };
     // A saved project is a plan too: the version it shows.
     top.remove("plans");
     top.remove("base");
@@ -409,7 +409,7 @@ pub fn read(text: &str, name: &str, open: Open) -> Result<Project> {
     if !r.errors.is_empty() {
         const SHOWN: usize = 20;
         let more = r.errors.len().saturating_sub(SHOWN);
-        let mut text = format!("File kế hoạch có {} lỗi nên chưa nạp gì:\n- {}", r.errors.len(), r.errors[..r.errors.len() - more].join("\n- "));
+        let mut text = format!("Bản chỉnh sửa có {} lỗi nên chưa nạp gì:\n- {}", r.errors.len(), r.errors[..r.errors.len() - more].join("\n- "));
         if more > 0 {
             text += &format!("\n- và {more} lỗi khác");
         }
@@ -443,9 +443,8 @@ pub fn create_from(store: &Store, plans: Vec<(String, Project)>) -> Result<Proje
     create(store, p)
 }
 
-/// Adds a plan to the choices of a project. It is used at once only if no other is.
-pub fn add(p: &mut Project, name: &str, from: Project) -> u32 {
-    upgrade(p);
+/// A plan with ids of its own in the project.
+fn make(p: &mut Project, name: &str, from: Project) -> Plan {
     let mut new = Plan {
         id: p.take_id(),
         name: name.into(),
@@ -462,6 +461,28 @@ pub fn add(p: &mut Project, name: &str, from: Project) -> u32 {
     new.clips.iter_mut().chain(new.overlays.iter_mut().map(|o| &mut o.clip)).for_each(|c| c.id = p.take_id());
     new.titles.iter_mut().for_each(|t| t.id = p.take_id());
     new.music.iter_mut().for_each(|m| m.id = p.take_id());
+    new
+}
+
+/// Puts a rewritten plan in the place of an old one, on the timeline too if that one is in use.
+pub fn replace(p: &mut Project, id: u32, from: Project) -> Result<()> {
+    upgrade(p);
+    let n = p.plans.iter().position(|x| x.id == id).ok_or_else(|| anyhow!("bản chỉnh sửa này không còn trong dự án"))?;
+    let name = p.plans[n].name.clone();
+    let mut new = make(p, &name, from);
+    if p.plans[n].used {
+        bring(p, &mut new);
+    } else {
+        new.id = id;
+        p.plans[n] = new;
+    }
+    Ok(())
+}
+
+/// Adds a plan to the choices of a project. It is used at once only if no other is.
+pub fn add(p: &mut Project, name: &str, from: Project) -> u32 {
+    upgrade(p);
+    let new = make(p, name, from);
     if p.base.is_none() {
         let empty = p.clips.is_empty() && p.overlays.is_empty() && p.titles.is_empty() && p.music.is_empty();
         if empty || same_cut(&p.clips, &new.clips) {
@@ -549,7 +570,7 @@ fn bring(p: &mut Project, from: &mut Plan) {
 /// Shows a plan instead of what is shown now, or goes back to the original. Each version keeps its own changes.
 pub fn set_used(p: &mut Project, id: u32, used: bool) -> Result<()> {
     upgrade(p);
-    let n = p.plans.iter().position(|x| x.id == id).ok_or_else(|| anyhow!("không có file JSON {id} trong dự án"))?;
+    let n = p.plans.iter().position(|x| x.id == id).ok_or_else(|| anyhow!("không có bản chỉnh sửa {id} trong dự án"))?;
     if p.plans[n].used == used {
         return Ok(());
     }
@@ -635,6 +656,116 @@ pub fn version(p: &Project, id: u32) -> Option<Project> {
         (out.music, out.subtitles) = (x.music.clone(), x.subtitles.clone());
     }
     Some(out)
+}
+
+/// Drops what a plan does not need and rounds away the tails of 32-bit numbers.
+fn tidy(v: Value) -> Value {
+    match v {
+        Value::Object(o) => Value::Object(o.into_iter().filter(|(k, v)| !v.is_null() && k != "id" && k != "plan").map(|(k, v)| (k, tidy(v))).collect()),
+        Value::Array(a) => Value::Array(a.into_iter().map(tidy).collect()),
+        Value::Number(n) if n.is_f64() => {
+            let n = (n.as_f64().unwrap_or(0.0) * 1e4).round() / 1e4;
+            if n.fract() == 0.0 && n.abs() < 1e15 { json!(n as i64) } else { json!(n) }
+        }
+        v => v,
+    }
+}
+
+/// Leaves out what is as usual.
+fn strip(v: &mut Value, usual: &Value) {
+    let (Some(o), Some(usual)) = (v.as_object_mut(), usual.as_object()) else { return };
+    for (k, u) in usual {
+        if let Some(x) = o.get_mut(k) {
+            strip(x, u);
+            if x == u || (u.is_object() && x.as_object().is_some_and(|x| x.is_empty())) {
+                o.shift_remove(k);
+            }
+        }
+    }
+}
+
+/// Short things on one line, the rest indented.
+fn write(v: &Value, pad: usize, out: &mut String) {
+    let flat = v.to_string();
+    let simple = match v {
+        Value::Array(a) => !a.iter().any(|x| x.is_object()),
+        Value::Object(o) => !o.values().any(|x| x.is_object() || x.is_array()),
+        _ => true,
+    };
+    if simple && flat.len() < 100 {
+        *out += &flat;
+        return;
+    }
+    let (open, close, items): (_, _, Vec<(Option<&String>, &Value)>) = match v {
+        Value::Array(a) => ("[", "]", a.iter().map(|x| (None, x)).collect()),
+        Value::Object(o) => ("{", "}", o.iter().map(|(k, x)| (Some(k), x)).collect()),
+        _ => return *out += &flat,
+    };
+    *out += open;
+    for (i, (k, x)) in items.iter().enumerate() {
+        *out += if i > 0 { ",\n" } else { "\n" };
+        *out += &" ".repeat(pad + 2);
+        if let Some(k) = k {
+            *out += &format!("{}: ", json!(k));
+        }
+        write(x, pad + 2, out);
+    }
+    *out += &format!("\n{}{close}", " ".repeat(pad));
+}
+
+/// The edit written as a plan, which `read` takes back.
+pub fn to_text(p: &Project) -> String {
+    let slashes = |v: &mut Value, key: &str| {
+        if let Some(s) = v.get(key).and_then(|s| s.as_str()).map(|s| if cfg!(windows) { s.replace('\\', "/") } else { s.into() }) {
+            v[key] = json!(s);
+        }
+    };
+    let mut usual = tidy(json!(Clip::new(0, PathBuf::new(), 0.0)));
+    for key in ["file", "start", "end"] {
+        usual.as_object_mut().unwrap().shift_remove(key);
+    }
+    let clip = |c: &Clip| {
+        let mut v = tidy(json!(c));
+        let zoom = v["zoom_end"].clone();
+        strip(&mut v, &usual);
+        // A zoom on its own is read as one that holds still.
+        if v.get("zoom").is_some() {
+            v["zoom_end"] = zoom;
+        }
+        slashes(&mut v, "file");
+        slashes(&mut v, "lut");
+        v
+    };
+    let mut top = Map::new();
+    top.insert("width".into(), json!(p.width));
+    top.insert("height".into(), json!(p.height));
+    let fps = (p.fps() * 1000.0).round() / 1000.0;
+    if frame_rate(fps).is_ok_and(|r| r == (p.fps_num, p.fps_den)) {
+        top.insert("fps".into(), tidy(json!(fps)));
+    } else {
+        top.insert("fps_num".into(), json!(p.fps_num));
+        top.insert("fps_den".into(), json!(p.fps_den));
+    }
+    top.insert("target_lufs".into(), tidy(json!(p.target_lufs)));
+    top.insert("clips".into(), p.clips.iter().map(clip).collect());
+    let music = p.music.iter().map(|m| {
+        let mut v = tidy(json!(m));
+        slashes(&mut v, "file");
+        v
+    });
+    for (key, list) in [
+        ("overlays", p.overlays.iter().map(|o| json!({"at": tidy(json!(o.at)), "rect": tidy(json!(o.rect)), "clip": clip(&o.clip)})).collect::<Vec<_>>()),
+        ("titles", p.titles.iter().map(|t| tidy(json!(t))).collect()),
+        ("music", music.collect()),
+        ("subtitles", p.subtitles.iter().map(|c| tidy(json!(c))).collect()),
+    ] {
+        if !list.is_empty() {
+            top.insert(key.into(), Value::Array(list));
+        }
+    }
+    let mut out = String::new();
+    write(&Value::Object(top), 0, &mut out);
+    out + "\n"
 }
 
 fn clock(t: f64) -> String {

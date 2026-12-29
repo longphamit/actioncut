@@ -244,3 +244,35 @@ fn the_example_in_the_plan_guide_is_right() {
     let p = plan::read(json, "", &|f| Ok(if f.ends_with(".mp3") { song.clone() } else { video.clone() })).unwrap();
     assert_eq!((p.name.as_str(), p.clips.len(), p.titles.len(), p.music.len()), ("Chuyến đi Đà Lạt", 2, 1, 1));
 }
+
+/// The text a person edits in the window says all there is, and takes the place of the old plan only.
+#[test]
+fn a_plan_can_be_written_out_changed_and_put_back() {
+    let dir = tempfile::tempdir().unwrap();
+    counter(dir.path(), "a.mp4", 30, 3);
+    let read = |s: &str| plan::read(s, "x", &|f| plan::find(dir.path(), &[], f));
+    let one = read(
+        r##"{"clips": [
+            {"file": "a.mp4", "start": 0.5, "end": 1.5, "look": "warm", "zoom": 1.2, "zoom_end": 1, "color": {"exposure": 0.15, "tint": -0.03}},
+            {"file": "a.mp4", "end": 2, "speed": 0.7, "transition": {"kind": "wipe", "duration": 0.2}, "curves": {"all": [[0, 0], [0.25, 0.22], [1, 1]]}}],
+          "target_lufs": null, "fps": 23.976,
+          "overlays": [{"at": 0.2, "rect": [0.5, 0, 0.5, 0.5], "clip": {"file": "a.mp4", "end": 0.5, "mute": true}}],
+          "titles": [{"text": "Xin \"chào\"", "at": 0.1, "color": "#ff0000"}], "subtitles": [{"start": 0, "end": 1, "text": "phụ đề"}]}"##,
+    )
+    .unwrap();
+    let text = plan::to_text(&one);
+    assert_eq!(read(&text).unwrap(), one, "{text}");
+
+    let mut p = Project::new("p", 1920, 1080, (30, 1));
+    let (first, second) = (plan::add(&mut p, "1.json", one.clone()), plan::add(&mut p, "2.json", one));
+    let shown = |p: &Project, id| plan::to_text(&plan::version(p, id).unwrap());
+    let changed = read(&text.replace("0.15", "0.4")).unwrap();
+    for id in [first, second] {
+        let other = if id == first { second } else { first };
+        let before = shown(&p, other);
+        plan::replace(&mut p, id, changed.clone()).unwrap();
+        assert_eq!((shown(&p, id), shown(&p, other)), (plan::to_text(&changed), before));
+        assert_eq!(p.clips[0].color.exposure, 0.4);
+    }
+    assert_eq!(p.plans.iter().map(|x| (x.id, x.used)).collect::<Vec<_>>(), [(first, true), (second, false)]);
+}

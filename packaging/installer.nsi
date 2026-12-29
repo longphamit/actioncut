@@ -10,10 +10,10 @@ OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\Programs\ActionCut"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-VIProductVersion "0.3.6.0"
+VIProductVersion "0.3.7.0"
 VIAddVersionKey "ProductName" "ActionCut"
 VIAddVersionKey "FileDescription" "ActionCut Setup"
-VIAddVersionKey "FileVersion" "0.3.6"
+VIAddVersionKey "FileVersion" "0.3.7"
 VIAddVersionKey "LegalCopyright" "ActionCut"
 
 !define MUI_ICON "icon.ico"
@@ -42,6 +42,7 @@ Section "ActionCut và FFmpeg" Main
   File "${BIN}\NOTICE"
   File "${BIN}\README.md"
   File "${BIN}\FFMPEG.txt"
+  File /nonfatal /r "${BIN}\kho"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateDirectory "$SMPROGRAMS\ActionCut"
   CreateShortcut "$SMPROGRAMS\ActionCut\ActionCut.lnk" "$INSTDIR\actioncut-app.exe"
@@ -50,7 +51,7 @@ Section "ActionCut và FFmpeg" Main
   CreateShortcut "$SMPROGRAMS\ActionCut\Gỡ cài đặt ActionCut.lnk" "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "ActionCut"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\actioncut-app.exe"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.6"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.7"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1
@@ -81,6 +82,7 @@ Section "Uninstall"
   Delete "$INSTDIR\NOTICE"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\FFMPEG.txt"
+  RMDir /r "$INSTDIR\kho"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
   Delete "$LOCALAPPDATA\ActionCut\mcp-*.json"

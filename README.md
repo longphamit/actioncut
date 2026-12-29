@@ -37,13 +37,13 @@ Tự build (cần [Rust](https://rustup.rs)): `cargo install --path . --locked`.
 
 ## Để AI viết kế hoạch, bạn chỉ nhập và xuất
 
-1. Ở Trang chủ, bấm **Chép mẫu cho AI** và dán cho AI, kèm yêu cầu của bạn. Với Claude hay agent khác đã kết nối MCP thì chỉ cần nói: "Xem video này, lên kế hoạch và viết file JSON cho ActionCut".
+1. Ở Trang chủ, bấm **Chép mẫu cho AI** và dán cho AI, kèm yêu cầu của bạn. Với Claude hay agent khác đã kết nối MCP thì chỉ cần nói: "Xem video này, lên kế hoạch và viết bản chỉnh sửa cho ActionCut".
 2. AI xem video gốc rồi trả về một file `.json` có ghép clip, tốc độ, màu, chữ, nhạc, chuyển cảnh.
-3. Bấm **Nhập JSON** (hoặc kéo file vào cửa sổ), xem thử, rồi bấm **Xuất video**.
+3. Bấm **Nhập bản chỉnh sửa** (hoặc kéo file vào cửa sổ), xem thử, rồi bấm **Xuất video**.
 
-File được kiểm tra trước khi nạp. Có lỗi thì không nạp phần nào và ActionCut liệt kê mọi lỗi, bấm **Chép lỗi để gửi cho AI** để nhờ sửa. Nhập từ Trang chủ tạo một project mới, không đè project cũ; nhập trong một project đang mở thì thêm vào danh sách File JSON của project đó. Nếu AI chỉ ghi tên file, ActionCut tìm trong thư viện, nên hãy thêm thư mục chứa video trước. Mẫu đầy đủ: [src/plan.md](src/plan.md).
+File được kiểm tra trước khi nạp. Có lỗi thì không nạp phần nào và ActionCut liệt kê mọi lỗi, bấm **Chép lỗi để gửi cho AI** để nhờ sửa. Nhập từ Trang chủ tạo một project mới, không đè project cũ; nhập trong một project đang mở thì thêm vào danh sách **Bản chỉnh sửa** của project đó. Nếu AI chỉ ghi tên file, ActionCut tìm trong thư viện, nên hãy thêm thư mục chứa video trước. Mẫu đầy đủ: [src/plan.md](src/plan.md).
 
-**Có nhiều phương án:** chọn nhiều file JSON cùng lúc, hoặc nhập thêm trong Thư viện của dự án. Mỗi file là một phương án dựng. Tích một file để xem và dùng nó, file kia tự bỏ tích; cả timeline lẫn các thông số bên phải đổi theo. Bỏ tích thì về phần dựng trước khi nhập JSON, hoặc video gốc với thông số mặc định nếu dự án bắt đầu từ JSON. Chỉnh sửa trong từng phương án được giữ lại khi đổi qua đổi lại. Nút **Xem thay đổi của từng file** liệt kê cạnh nhau mỗi file cắt đoạn nào, tăng giảm màu bao nhiêu, thêm chữ, nhạc, chuyển cảnh gì. Nút **Xoá** bỏ file khỏi dự án, file trên máy vẫn còn.
+**Có nhiều phương án:** chọn nhiều bản chỉnh sửa cùng lúc, hoặc nhập thêm trong Thư viện của dự án. Mỗi file là một phương án dựng. Tích một file để xem và dùng nó, file kia tự bỏ tích; cả timeline lẫn các thông số bên phải đổi theo. Bỏ tích thì về phần dựng trước khi nhập file, hoặc video gốc với thông số mặc định nếu dự án bắt đầu từ bản chỉnh sửa. Chỉnh sửa trong từng phương án được giữ lại khi đổi qua đổi lại. Nút 📊 cạnh tên mỗi file mở chi tiết: file đó cắt đoạn nào, tăng giảm màu bao nhiêu, thêm chữ, nhạc, chuyển cảnh gì. Tab **Mã JSON** ở đó cho xem và sửa trực tiếp nội dung; ActionCut kiểm tra rồi mới lưu, có lỗi thì giữ nguyên bản cũ. File trên máy không đổi. Nút 🗑 bỏ file khỏi dự án, file trên máy vẫn còn.
 
 Dấu × ở mỗi video bỏ video khỏi thư viện, không xoá file gốc; bấm **Thêm video, ảnh, nhạc** để đưa lại. Nếu không chép được mẫu, bấm **Lưu mẫu** để lưu thành file.
 

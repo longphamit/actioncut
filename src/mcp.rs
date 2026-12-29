@@ -5,6 +5,7 @@ use crate::activity;
 use crate::look::{self, View};
 use crate::measure::{self, Stats};
 use crate::media::{self, has_ext, is_media};
+use crate::stock;
 use crate::model::*;
 use crate::plan;
 use crate::render::{self, Encoder, Export};
@@ -610,8 +611,11 @@ fn times(list: Option<Vec<f64>>, from: f64, to: f64, count: Option<usize>) -> Re
 
 impl Shared {
     fn allowed(&self, path: &str) -> Result<PathBuf> {
+        if let Some(file) = stock::find(path) {
+            return file;
+        }
         let full = dunce::canonicalize(path).with_context(|| format!("{path} was not found"))?;
-        if !self.roots.iter().any(|r| full.starts_with(r)) {
+        if !self.roots.iter().any(|r| full.starts_with(r)) && !stock::owns(&full) {
             bail!("{} is outside the folders ActionCut may read: {:?}", full.display(), self.roots);
         }
         Ok(full)
@@ -893,9 +897,9 @@ impl Server {
         })())
     }
 
-    #[tool(description = "How to write a whole edit (clips, speed, color, titles, music, transitions, subtitles) as one JSON file that the person can load with the Import JSON button in the ActionCut window. Read it before writing such a file.", annotations(read_only_hint = true))]
+    #[tool(description = "How to write a whole edit (clips, speed, color, titles, music, transitions, subtitles) as one JSON file that the person can load with the \"Nhập bản chỉnh sửa\" button in the ActionCut window. Read it before writing such a file.", annotations(read_only_hint = true))]
     async fn plan_format(&self, _: Parameters<NoArgs>) -> Reply {
-        Ok(CallToolResult::success(vec![ContentBlock::text(plan::GUIDE)]))
+        Ok(CallToolResult::success(vec![ContentBlock::text(format!("{}{}", plan::GUIDE, stock::guide()))]))
     }
 
     #[tool(description = "Load a whole edit from one JSON plan as a new project. Everything is checked first: with any mistake nothing is loaded and all mistakes are listed. Never replaces a project; a taken name gets a number.")]

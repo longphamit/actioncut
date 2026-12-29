@@ -1,12 +1,12 @@
 [package]
 name = "actioncut"
-version = "0.3.6"
+version = "0.3.7"
 edition = "2024"
 description = "Video editor engine in Rust that agents drive over MCP, tuned for DJI action camera footage"
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe", "dep:cpal", "dep:rfd", "dep:log"]
+gui = ["dep:eframe", "dep:egui", "dep:cpal", "dep:rfd", "dep:log"]
 
 [[bin]]
 name = "actioncut-app"
@@ -22,6 +22,8 @@ dirs = "6"
 dunce = "1"
 ebur128 = "0.1"
 eframe = { version = "0.38", optional = true, default-features = false, features = ["clipboard", "default_fonts", "glow", "wgpu", "x11", "wayland"] }
+# Only to switch on the fonts that hold the icons on the buttons; eframe has no feature for them.
+egui = { version = "0.38", optional = true, default-features = false, features = ["monochrome_emoji_fonts"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 log = { version = "0.4", optional = true }
 rayon = "1"

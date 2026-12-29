@@ -6,6 +6,8 @@ pub const YELLOW: Color32 = Color32::from_rgb(255, 200, 60);
 /// Behind the panels.
 pub const BASE: Color32 = Color32::from_rgb(14, 15, 20);
 pub const PANEL: Color32 = Color32::from_rgb(25, 27, 34);
+/// Behind a small picture on a panel.
+pub const CARD: Color32 = Color32::from_rgb(34, 36, 46);
 const TEXT: Color32 = Color32::from_rgb(218, 221, 230);
 
 pub fn apply(s: &mut egui::Style) {

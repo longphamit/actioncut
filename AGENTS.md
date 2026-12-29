@@ -37,7 +37,7 @@ cargo run --bin actioncut -- selftest                     # làm và xuất mộ
 - Chỉ build phần dòng lệnh và MCP: thêm `--no-default-features`.
 - Test tự tạo video mẫu bằng FFmpeg, không cần footage thật.
 
-**Bộ cài Windows:** cài NSIS, gom `actioncut.exe`, `actioncut-mcp.exe`, `actioncut-app.exe` (bản `--release`), `ffmpeg.exe`, `ffprobe.exe`, `NOTICE`, `README.md`, `FFMPEG.txt` vào một thư mục, rồi chạy:
+**Bộ cài Windows:** cài NSIS, gom `actioncut.exe`, `actioncut-mcp.exe`, `actioncut-app.exe` (bản `--release`), `ffmpeg.exe`, `ffprobe.exe`, `NOTICE`, `README.md`, `FFMPEG.txt` và thư mục `kho` vào một thư mục, rồi chạy:
 `makensis -DBIN=<thư mục đó> -DOUT=<ActionCut-Setup.exe> packaging/installer.nsi`.
 `FFMPEG.txt` ghi phiên bản, giấy phép GPL và nơi lấy mã nguồn FFmpeg; phải đi kèm khi phát hành. Khi tăng phiên bản, sửa ở `Cargo.toml`, `packaging/installer.nsi` và `packaging/manifest.json`.
 Chỉ để một bộ cài hiện hành ở `D:\actioncut\ActionCut-Setup.exe`; những lần build sau cập nhật file này, không tạo thêm bộ cài với tên khác trong thư mục project. Giữ bản cũ có thể khôi phục khi cần.
@@ -69,6 +69,8 @@ người --> app/, edit.rs -------------------------------------+
 | `src/setup.rs`, `src/main.rs` | Tự kiểm tra, đăng ký với ứng dụng Claude, dòng lệnh |
 | `src/edit.rs` | Thao tác tay trên timeline, tách khỏi phần vẽ để test được |
 | `src/app/` | Cửa sổ (egui): `mod.rs` khung và bảng chỉnh, `timeline.rs`, `player.rs` phát hình và tiếng, `loader.rs` việc chậm chạy nền |
+| `src/stock.rs`, `kho/` | Nhãn dán và nhạc đi kèm, gọi bằng `kho:<mã>`; danh sách, nguồn và giấy phép ở `kho/kho.json` |
+| `src/app/stock.rs` | Tab Kho, kéo nhãn dán trên hình |
 | `src/app/theme.rs` | Màu, bo góc, khoảng cách của cửa sổ |
 | `src/app/picture.rs` | Cân trắng, độ nét, đường cong, so trước và sau trên hình |
 | `src/app/activity.rs` | Tab "Hoạt động của agent" |
@@ -98,7 +100,9 @@ người --> app/, edit.rs -------------------------------------+
 - Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
 
-## Trạng thái (29/12/2026, bản 0.3.6)
+## Trạng thái (29/12/2026, bản 0.3.7)
+
+Bản 0.3.7: sửa icon trên nút hiện thành ô vuông. eframe không tự bật phông biểu tượng, nên `Cargo.toml` bật `monochrome_emoji_fonts` của egui; test `every_icon_in_the_window_has_a_glyph` giữ lỗi này không quay lại. Video mà dự án dùng luôn hiện trong thư viện (`used_files`), cả cột trái cuộn được; xem chi tiết và xoá là hai icon trên từng dòng. Với người dùng, gọi file JSON là "bản chỉnh sửa". Xem chi tiết có tab Mã JSON để sửa và lưu (`plan::to_text`, `plan::replace`). Nhãn dán kéo được trên hình, có thanh Cỡ. Tab Kho (nhãn dán, nhạc) đã viết nhưng ẩn khi chưa có thư mục `kho`: chủ dự án để tính sau, chưa tải file nào. Chỉ chạy test của phần vừa sửa, chưa chạy cả bộ và chưa mở cửa sổ.
 
 Bản 0.3.6: bản mẫu cho AI có phần Chỉnh màu, yêu cầu AI tự đo và chọn màu cho từng clip. Thêm logo (`packaging/icon.png`, `icon.ico`) cho cửa sổ, file exe (`build.rs`) và bộ cài. Thêm bảng liệt kê thay đổi của từng file JSON (`plan::summary`). Nút thêm file ghi rõ "Thêm video, ảnh, nhạc". Dùng được ảnh jpg, png, webp, bmp làm clip hoặc lớp trên (`MediaInfo::still`, mặc định 5 giây; ảnh trong suốt đi qua `render::cutout`). Giao diện mới: màu theo logo, bo góc, nút có biểu tượng, gom ở `src/app/theme.rs`. Đã nạp thử qua MCP một kế hoạch có ảnh jpg xoay dọc và PNG nửa trong suốt, hình xem trước đúng. Chưa chạy `cargo test`, chưa mở cửa sổ xem giao diện mới.
 

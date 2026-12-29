@@ -5,6 +5,7 @@ mod activity;
 mod loader;
 mod picture;
 mod player;
+mod stock;
 mod theme;
 mod timeline;
 
@@ -16,7 +17,7 @@ use crate::text::Typesetter;
 use anyhow::Result;
 use eframe::egui::{self, Color32, Key, Modifiers, RichText, vec2};
 use activity::Watching;
-use loader::{Done, Job, Loader};
+use loader::{Done, Job, Loader, Rewrite};
 use picture::{Ask, Compare, fine_panel};
 use player::Player;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,17 @@ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use timeline::{Drag, time_text};
+
+/// The text of one plan while the person changes it.
+struct Raw {
+    id: u32,
+    before: String,
+    text: String,
+    error: Option<String>,
+    saving: bool,
+    /// Shown now, rather than the readable list.
+    open: bool,
+}
 
 #[derive(Serialize, Deserialize, Default)]
 struct Memory {
@@ -101,6 +113,10 @@ pub struct App {
     importing: bool,
     /// The list of what each plan changes is open.
     comparing_plans: bool,
+    /// That list shows this plan alone.
+    only_plan: Option<u32>,
+    /// Its text is shown, to read or change.
+    raw: Option<Raw>,
     /// Why a plan was not loaded.
     plan_error: Option<String>,
     export_final: bool,
@@ -167,6 +183,8 @@ impl App {
             delete_project: None,
             importing: false,
             comparing_plans: false,
+            only_plan: None,
+            raw: None,
             plan_error: None,
             export_final: true,
             export_codec: 0,
@@ -208,10 +226,21 @@ impl App {
         std::fs::metadata(self.project_file()?).ok()?.modified().ok()
     }
 
+    /// Lists the files this project and its plans use, wherever they are kept.
+    fn list_used(&mut self) {
+        for f in used_files(&self.p) {
+            if !self.files.contains(&f) && !self.hidden.contains(&f) && f.is_file() {
+                self.files.push(f);
+            }
+        }
+        self.files.sort();
+    }
+
     /// Shows a version that is on disk.
     fn take(&mut self, p: Project) {
         self.saved = p.clone();
         self.p = p;
+        self.list_used();
         self.touched = None;
         self.stamp = self.stamp_now();
         let known = |id| replace_ids(&self.p).contains(&id);
@@ -245,6 +274,9 @@ impl App {
                     self.loader.ask(Job::Probe(c.file.clone()));
                 }
                 (self.open, self.frame, self.selected, self.fit_timeline) = (true, 0, None, true);
+                // What the project is made of is always there when it opens.
+                let used = used_files(&p);
+                self.hidden.retain(|h| !used.contains(h));
                 self.take(p);
                 self.remember();
             }
@@ -376,6 +408,9 @@ impl App {
     }
 
     fn add_overlay(&mut self, file: &Path, at: f64) {
+        if crate::stock::owns(file) {
+            return self.add_sticker(file, at);
+        }
         let Some(info) = self.known(file) else { return };
         self.change(|p| {
             let end = info.clip_end();
@@ -467,6 +502,9 @@ impl App {
                     self.files.retain(|f| !self.hidden.contains(f));
                     self.files.sort();
                     self.files.dedup();
+                    if self.open {
+                        self.list_used();
+                    }
                 }
                 Done::Info(p, Ok(i)) => {
                     self.infos.insert(p.clone(), i.clone());
@@ -482,6 +520,24 @@ impl App {
                     let texture = picture.map(|i| ctx.load_texture("thumb", i, Default::default()));
                     self.thumbs.insert((p, t), texture);
                 }
+                Done::Rewrite(project, id, result) => {
+                    let same = self.open && self.p.name == project;
+                    if same && result.is_ok() {
+                        if let Ok(p) = self.store.load(&project) {
+                            self.take(p);
+                            self.fit_timeline = true;
+                        }
+                        self.say(Ok("Đã lưu bản chỉnh sửa. Ctrl+Z để lấy lại bản trước.".into()));
+                    }
+                    let fresh = result.is_ok().then(|| self.plan_text(id));
+                    if let Some(r) = self.raw.as_mut().filter(|r| same && r.id == id) {
+                        r.saving = false;
+                        r.error = result.err();
+                        if let Some(text) = fresh {
+                            (r.before, r.text) = (text.clone(), text);
+                        }
+                    }
+                }
                 Done::Plan(result) => {
                     self.importing = false;
                     match result {
@@ -490,8 +546,9 @@ impl App {
                                 self.dialog = Dialog::None;
                                 self.open_project(&name);
                                 self.comparing_plans = true;
+                                self.only_plan = None;
                             }
-                            self.say(Ok(format!("Đã nhập JSON vào dự án {name}. Tích từng file JSON trong Thư viện để xem và so sánh.")));
+                            self.say(Ok(format!("Đã nhập bản chỉnh sửa vào dự án {name}. Tích từng file trong Thư viện để xem và so sánh.")));
                         }
                         Err(e) => self.plan_error = Some(e),
                     }
@@ -529,14 +586,52 @@ impl App {
         }
     }
 
+    fn plan_text(&self, id: u32) -> String {
+        crate::plan::version(&self.p, id).map(|v| crate::plan::to_text(&v)).unwrap_or_default()
+    }
+
+    /// The text of one plan. The person can change it; it is saved only when all of it is right.
+    fn raw_plan(&mut self, ui: &mut egui::Ui, height: f32) {
+        let Some(r) = &mut self.raw else { return };
+        let room = if r.error.is_some() { height - 120.0 } else { height };
+        egui::ScrollArea::both().id_salt("raw").max_height(room.max(140.0)).show(ui, |ui| {
+            ui.add_enabled(!r.saving, egui::TextEdit::multiline(&mut r.text).code_editor().desired_width(f32::INFINITY).desired_rows(12));
+        });
+        if let Some(e) = &r.error {
+            egui::ScrollArea::vertical().id_salt("raw error").max_height(110.0).show(ui, |ui| ui.colored_label(Color32::from_rgb(255, 130, 110), e));
+        }
+        let changed = r.text != r.before;
+        let (mut save, mut again) = (false, false);
+        ui.horizontal(|ui| {
+            save = ui.add_enabled(changed && !r.saving, theme::main_button("💾 Lưu thay đổi")).on_hover_text("Kiểm tra rồi mới lưu. Có lỗi thì giữ nguyên bản cũ.").clicked();
+            again = ui.add_enabled(!r.saving, egui::Button::new("⟲ Hoàn lại")).on_hover_text("Bỏ phần vừa sửa, lấy lại nội dung đang lưu").clicked();
+            if r.saving {
+                ui.weak("Đang kiểm tra...");
+            } else if ui.button("📋 Chép").clicked() {
+                ui.ctx().copy_text(r.text.clone());
+            }
+        });
+        let (id, before, text) = (r.id, r.before.clone(), r.text.clone());
+        if save {
+            (r.saving, r.error) = (true, None);
+            let job = Rewrite { projects: self.store.dir.clone(), project: self.p.name.clone(), id, before, text, library: self.files.clone() };
+            self.loader.ask_again(Job::Rewrite(Box::new(job)));
+        } else if again {
+            let text = self.plan_text(id);
+            self.raw = Some(Raw { id, before: text.clone(), text, error: None, saving: false, open: true });
+        }
+    }
+
     /// What each JSON file does to the source videos, side by side.
     fn plan_changes(&mut self, ctx: &egui::Context) {
         if !self.open || self.p.plans.is_empty() {
             self.comparing_plans = false;
+            self.raw = None;
             return;
         }
         let mut columns = Vec::new();
-        for x in &self.p.plans {
+        let only = self.only_plan.filter(|id| self.p.plans.iter().any(|x| x.id == *id));
+        for x in self.p.plans.iter().filter(|x| only.is_none_or(|id| x.id == id)) {
             let Some(v) = crate::plan::version(&self.p, x.id) else { continue };
             for c in &v.clips {
                 if !self.infos.contains_key(&c.file) {
@@ -547,11 +642,35 @@ impl App {
         }
         const COLUMN: f32 = 290.0;
         let screen = ctx.content_rect().size();
-        let wide = (columns.len() as f32 * (COLUMN + 20.0)).min(screen.x - 80.0).max(COLUMN);
+        let reading = only.is_some() && self.raw.as_ref().is_some_and(|r| r.open);
+        let wide = if reading { (screen.x - 80.0).min(820.0) } else { 0.0 }.max(columns.len() as f32 * (COLUMN + 20.0)).min(screen.x - 80.0).max(COLUMN);
         let mut tick = None;
         let m = egui::Modal::new(egui::Id::unique("plan_changes")).show(ctx, |ui| {
             ui.set_width(wide);
-            ui.heading("Thay đổi so với video gốc");
+            ui.heading(if only.is_some() { "Chi tiết bản chỉnh sửa" } else { "So sánh các bản chỉnh sửa" });
+            if let Some(id) = only {
+                let open = self.raw.as_ref().is_some_and(|r| r.id == id && r.open);
+                let mut now = open;
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut now, false, "Thay đổi");
+                    ui.selectable_value(&mut now, true, "Mã JSON").on_hover_text("Xem và sửa trực tiếp nội dung bản này");
+                });
+                if now != open {
+                    self.save_now();
+                    match self.raw.as_mut().filter(|r| r.id == id && (r.text != r.before || r.saving)) {
+                        Some(r) => r.open = now,
+                        None => {
+                            let text = self.plan_text(id);
+                            self.raw = Some(Raw { id, before: text.clone(), text, error: None, saving: false, open: now });
+                        }
+                    }
+                }
+            }
+            let raw = only.is_some() && self.raw.as_ref().is_some_and(|r| r.open);
+            if raw {
+                self.raw_plan(ui, (screen.y - 270.0).max(200.0));
+            } else {
+            ui.weak("Thay đổi so với video gốc");
             ui.add_space(8.0);
             egui::ScrollArea::both().max_height((screen.y - 200.0).max(200.0)).show(ui, |ui| {
                 ui.horizontal_top(|ui| {
@@ -571,15 +690,26 @@ impl App {
                     }
                 });
             });
+            }
             ui.add_space(8.0);
-            ui.button("Đóng").clicked()
+            let dirty = only.is_some() && self.raw.as_ref().is_some_and(|r| r.text != r.before || r.saving);
+            ui.horizontal(|ui| {
+                if only.is_some() && !dirty && self.p.plans.len() > 1 && ui.button("So sánh với các bản khác").clicked() {
+                    self.only_plan = None;
+                }
+                ui.button(if dirty { "Bỏ thay đổi và đóng" } else { "Đóng" }).clicked()
+            })
+            .inner
         });
+        // A click outside must not lose what was typed.
+        let dirty = only.is_some() && self.raw.as_ref().is_some_and(|r| r.text != r.before || r.saving);
         if let Some((id, on)) = tick {
             self.change(|p| crate::plan::set_used(p, id, on));
             self.fit_timeline = true;
         }
-        if m.inner || m.should_close() {
+        if m.inner || (!dirty && m.should_close()) {
             self.comparing_plans = false;
+            self.raw = None;
         }
     }
 
@@ -590,21 +720,22 @@ impl App {
             return;
         }
         ui.separator();
-        if ui.button("📊 Xem thay đổi của từng file").on_hover_text("Liệt kê mỗi file JSON cắt gì, chỉnh gì so với video gốc").clicked() {
-            self.comparing_plans = true;
-        }
-        ui.strong("File JSON").on_hover_text("Mỗi file là một phương án. Tích một file để xem và dùng nó; bỏ tích để về video gốc chưa chỉnh.");
+        ui.strong("Bản chỉnh sửa").on_hover_text("Mỗi bản là một cách dựng. Tích một bản để xem và dùng nó; bỏ tích để về video gốc chưa chỉnh.");
         let (mut tick, mut drop) = (None, None);
         egui::ScrollArea::vertical().id_salt("plans").max_height(120.0).show(ui, |ui| {
             for (id, name, used) in &plans {
                 ui.push_id(id, |ui| {
                     ui.horizontal(|ui| {
-                        let short: String = if name.chars().count() > 26 { name.chars().take(25).chain(['…']).collect() } else { name.clone() };
+                        let short: String = if name.chars().count() > 24 { name.chars().take(23).chain(['…']).collect() } else { name.clone() };
                         let mut on = *used;
                         if ui.checkbox(&mut on, short).on_hover_text(name).changed() {
                             tick = Some((*id, on));
                         }
-                        if ui.small_button("Xoá").on_hover_text("Bỏ file này khỏi dự án, kể cả phần đã chỉnh trong nó. File trên máy vẫn còn. Ctrl+Z để lấy lại.").clicked() {
+                        if ui.button("📊").on_hover_text("Xem chi tiết bản này đã chỉnh gì").clicked() {
+                            self.comparing_plans = true;
+                            self.only_plan = Some(*id);
+                        }
+                        if ui.button("🗑").on_hover_text("Xoá. Bỏ file này khỏi dự án, kể cả phần đã chỉnh trong nó. File trên máy vẫn còn. Ctrl+Z để lấy lại.").clicked() {
                             drop = Some(*id);
                         }
                     });
@@ -622,10 +753,10 @@ impl App {
     }
 
     fn plan_button(&mut self, ui: &mut egui::Ui) {
-        let name = if self.importing { "Đang nạp..." } else { "📥 Nhập JSON" };
-        let b = ui.add_enabled(!self.importing, egui::Button::new(name)).on_hover_text("Nhập một hoặc nhiều file kế hoạch do AI viết");
+        let name = if self.importing { "Đang nạp..." } else { "📥 Nhập bản chỉnh sửa" };
+        let b = ui.add_enabled(!self.importing, egui::Button::new(name)).on_hover_text("Nhập một hoặc nhiều bản chỉnh sửa (.json) do AI viết");
         if b.clicked()
-            && let Some(f) = rfd::FileDialog::new().add_filter("Kế hoạch JSON", &["json"]).pick_files()
+            && let Some(f) = rfd::FileDialog::new().add_filter("Bản chỉnh sửa", &["json"]).pick_files()
         {
             self.import_plans(f);
         }
@@ -647,6 +778,7 @@ impl App {
                 None => text += "\n",
             }
         }
+        text += &crate::stock::guide();
         text + "\n## Yêu cầu của người dùng\n\n"
     }
 
@@ -792,7 +924,7 @@ impl App {
                     self.dialog = Dialog::New;
                 }
                 self.plan_button(ui);
-                if ui.button("📋 Chép mẫu cho AI").on_hover_text("Chép cách viết file JSON và danh sách video trong thư viện, để dán cho AI").clicked() {
+                if ui.button("📋 Chép mẫu cho AI").on_hover_text("Chép cách viết bản chỉnh sửa và danh sách video trong thư viện, để dán cho AI").clicked() {
                     ui.ctx().copy_text(self.plan_guide());
                     self.say(Ok("Đã chép. Dán cho AI rồi viết thêm yêu cầu của bạn.".into()));
                 }
@@ -860,32 +992,18 @@ impl App {
         if self.open {
             self.plan_list(ui);
         }
-        egui::CollapsingHeader::new("Camera DJI (thử nghiệm)").show(ui, |ui| {
-            ui.label("Tìm thiết bị Bluetooth gần đây. Kết nối và tải video qua Wi-Fi đang phát triển.");
-            if ui.add_enabled(!self.camera_scanning, egui::Button::new("📷 Tìm camera")).clicked() {
-                self.camera_scanning = true;
-                self.camera_result = None;
-                self.loader.ask_again(Job::Cameras);
-            }
-            if self.camera_scanning { ui.label("Đang tìm Bluetooth..."); }
-            if let Some(result) = &self.camera_result {
-                match result {
-                    Ok(items) if items.is_empty() => { ui.label("Không tìm thấy thiết bị DJI/Osmo. Bật camera và Bluetooth rồi thử lại."); }
-                    Ok(items) => for item in items { ui.label(&item.name); },
-                    Err(e) => { ui.label(format!("Không thể tìm Bluetooth: {e}")); }
-                }
-            }
-        });
         ui.separator();
         if self.files.is_empty() {
             ui.label("Chưa có video, ảnh hay nhạc. Bấm Thêm video, ảnh, nhạc hoặc Thêm thư mục, hoặc kéo file từ máy thả vào cửa sổ này.");
         }
         let (mut add, mut hide) = (None, None);
         const ROW: f32 = 58.0;
-        egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, ROW, self.files.len(), |ui, range| {
-            for i in range {
-                let file = self.files[i].clone();
+        ui.scope(|ui| {
+            for file in self.files.clone() {
                 let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), egui::Sense::click_and_drag());
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
                 if !self.infos.contains_key(&file) && !self.broken.contains_key(&file) {
                     self.loader.ask(Job::Probe(file.clone()));
                 }
@@ -936,6 +1054,23 @@ impl App {
                 }
             }
         });
+        ui.separator();
+        egui::CollapsingHeader::new("Camera DJI (thử nghiệm)").show(ui, |ui| {
+            ui.label("Tìm thiết bị Bluetooth gần đây. Kết nối và tải video qua Wi-Fi đang phát triển.");
+            if ui.add_enabled(!self.camera_scanning, egui::Button::new("📷 Tìm camera")).clicked() {
+                self.camera_scanning = true;
+                self.camera_result = None;
+                self.loader.ask_again(Job::Cameras);
+            }
+            if self.camera_scanning { ui.label("Đang tìm Bluetooth..."); }
+            if let Some(result) = &self.camera_result {
+                match result {
+                    Ok(items) if items.is_empty() => { ui.label("Không tìm thấy thiết bị DJI/Osmo. Bật camera và Bluetooth rồi thử lại."); }
+                    Ok(items) => for item in items { ui.label(&item.name); },
+                    Err(e) => { ui.label(format!("Không thể tìm Bluetooth: {e}")); }
+                }
+            }
+        });
         if let Some(f) = add {
             self.add_clip(&f, None);
         }
@@ -944,6 +1079,10 @@ impl App {
             self.hidden.push(f);
             self.remember();
         }
+    }
+
+    /// The name of a file being dragged, beside the pointer.
+    fn carried(&self, ui: &egui::Ui) {
         if let (Some(f), Some(at)) = (egui::DragAndDrop::payload::<PathBuf>(ui.ctx()), ui.input(|i| i.pointer.latest_pos())) {
             let paint = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("dragged")));
             paint.text(at + vec2(14.0, 14.0), egui::Align2::LEFT_TOP, f.file_name().unwrap_or_default().to_string_lossy(), egui::FontId::proportional(13.0), Color32::WHITE);
@@ -960,7 +1099,7 @@ impl App {
         if let Some(t) = &self.picture {
             ui.painter().image(t.id(), screen, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         }
-        if !self.over_picture(ui, screen, &r) && r.clicked() {
+        if !self.over_picture(ui, screen, &r) && !self.move_overlay(ui, screen, &r) && r.clicked() {
             self.toggle_play();
         }
         ui.horizontal(|ui| {
@@ -983,7 +1122,7 @@ impl App {
                 if ui.button("↔ Vừa khung").on_hover_text("Hiện cả timeline. Ctrl + lăn chuột để phóng to, thu nhỏ").clicked() {
                     self.fit_timeline = true;
                 }
-                if !self.p.clips.is_empty() && ui.selectable_label(self.compare.is_some(), "◧ So với gốc").on_hover_text("Bên trái là hình gốc chưa chỉnh màu, bên phải là bản hiện tại").clicked() {
+                if !self.p.clips.is_empty() && ui.selectable_label(self.compare.is_some(), "👁 So với gốc").on_hover_text("Bên trái là hình gốc chưa chỉnh màu, bên phải là bản hiện tại").clicked() {
                     self.show_beside(if self.compare.is_some() { None } else { Some(Compare::original()) });
                 }
             });
@@ -1237,7 +1376,7 @@ impl App {
         if let Some(e) = self.plan_error.clone() {
             let m = egui::Modal::new(egui::Id::unique("plan_error")).show(ctx, |ui| {
                 ui.set_width(520.0);
-                ui.heading("Chưa nạp được file JSON");
+                ui.heading("Chưa nạp được bản chỉnh sửa");
                 ui.add_space(8.0);
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| ui.label(&e));
                 ui.add_space(8.0);
@@ -1320,6 +1459,24 @@ fn replace_ids(p: &Project) -> Vec<u32> {
     let mut v: Vec<u32> = p.clips.iter().chain(p.overlays.iter().map(|o| &o.clip)).map(|c| c.id).collect();
     v.extend(p.titles.iter().map(|t| t.id).chain(p.music.iter().map(|m| m.id)));
     v
+}
+
+/// Every source file in the edit on the timeline and in the other plans.
+fn used_files(p: &Project) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut put = |clips: &[Clip], overlays: &[Overlay], music: &[Music]| {
+        let all = clips.iter().map(|c| &c.file).chain(overlays.iter().map(|o| &o.clip.file)).chain(music.iter().map(|m| &m.file));
+        for f in all {
+            if !out.contains(f) && !crate::stock::owns(f) {
+                out.push(f.clone());
+            }
+        }
+    };
+    put(&p.clips, &p.overlays, &p.music);
+    for x in p.plans.iter().chain(p.base.as_deref()) {
+        put(&x.clips, &x.overlays, &x.music);
+    }
+    out
 }
 
 fn show_in_folder(file: &Path) {
@@ -1513,8 +1670,19 @@ fn overlay_panel(ui: &mut egui::Ui, o: &mut Overlay) {
                     }
                 });
             }
+            ui.weak("Hoặc kéo thẳng trên hình");
         });
         ui.end_row();
+        // Grows and shrinks around its own middle, and stays inside the frame.
+        let [x, y, w, h] = o.rect;
+        let mut size = w.max(h);
+        slider(ui, "Cỡ", &mut size, 0.05..=1.0, "");
+        if size != w.max(h) {
+            let k = size / w.max(h);
+            let (nw, nh) = (w * k, h * k);
+            let keep = |at: f64, old: f64, new: f64| (at + (old - new) / 2.0).clamp(0.0, (1.0 - new).max(0.0));
+            o.rect = [keep(x, w, nw), keep(y, h, nh), nw, nh];
+        }
     });
 }
 
@@ -1690,4 +1858,24 @@ pub fn run(projects: PathBuf, videos: PathBuf, glow: bool, ready: Option<PathBuf
     };
     let start = move |cc: &eframe::CreationContext| -> Result<Box<dyn eframe::App>, _> { Ok(Box::new(App::new(cc, projects, videos, ready))) };
     eframe::run_native("ActionCut", options, Box::new(start)).map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A character that no font has shows as an empty box.
+    #[test]
+    fn every_icon_in_the_window_has_a_glyph() {
+        let ctx = egui::Context::default();
+        style(&ctx);
+        let _ = ctx.run_ui(egui::RawInput::default(), |_| {});
+        let sources = [include_str!("mod.rs"), include_str!("activity.rs"), include_str!("picture.rs"), include_str!("stock.rs"), include_str!("timeline.rs")];
+        let mut missing: Vec<char> = sources.iter().flat_map(|s| s.chars()).filter(|c| *c as u32 >= 0x2000).collect();
+        missing.sort();
+        missing.dedup();
+        assert!(missing.len() > 15);
+        missing.retain(|c| !ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(14.0), *c)));
+        assert!(missing.is_empty(), "no glyph for {missing:?}");
+    }
 }

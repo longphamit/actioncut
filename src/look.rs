@@ -51,6 +51,16 @@ pub fn thumbnail(info: &MediaInfo, t: f64, w: usize) -> Result<(usize, Vec<u8>)>
         c.args(["-ss", &format!("{t:.3}")]);
     }
     c.arg("-i").arg(info.proxy.as_deref().unwrap_or(&info.path));
+    if info.alpha {
+        // Shown on the dark grey of the window, or a dark sticker would vanish.
+        c.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("format=gbrap,premultiply=inplace=1,scale={w}:{h}:flags=area,format=rgba"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
+        let raw = ff::run(c, "reading a picture")?;
+        if raw.len() != w * h * 4 {
+            bail!("there is no picture in {}", info.path.display());
+        }
+        let on = |v: u8, a: u8, under: u32| (v as u32 + under * (255 - a as u32) / 255).min(255) as u8;
+        return Ok((h, raw.as_chunks::<4>().0.iter().flat_map(|&[r, g, b, a]| [on(r, a, 34), on(g, a, 36), on(b, a, 46)]).collect()));
+    }
     c.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("scale={w}:{h}:flags=area,format=rgb24"), "-f", "rawvideo", "-"]);
     let raw = ff::run(c, "reading a picture")?;
     if raw.len() != w * h * 3 {

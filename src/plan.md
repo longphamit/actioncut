@@ -1,6 +1,6 @@
-# Viết file kế hoạch edit cho ActionCut
+# Viết bản chỉnh sửa cho ActionCut
 
-Bạn là người dựng phim. Hãy xem video gốc, lên kế hoạch, rồi trả về **một file `.json`** theo mẫu dưới đây. Người dùng sẽ bấm **Nhập JSON** trong ActionCut, xem thử và xuất video. Không cần điều khiển từng bước.
+Bạn là người dựng phim. Hãy xem video gốc, lên kế hoạch, rồi trả về **một file `.json`** theo mẫu dưới đây. Người dùng sẽ bấm **Nhập bản chỉnh sửa** trong ActionCut, xem thử và xuất video. Không cần điều khiển từng bước.
 
 ## Cách làm
 
@@ -63,8 +63,8 @@ Mẫu chỉ để xem cách viết. Mọi con số, số clip, chữ, nhạc và
 - Mọi thời gian tính bằng giây. `start` và `end` của clip là vị trí trong **video gốc**. `at` của chữ, nhạc, lớp trên và `start`/`end` của phụ đề là vị trí trên **video đã ghép**.
 - Các clip nối liền nhau theo thứ tự trong danh sách. Một clip dài `(end - start) / speed` giây. Chuyển cảnh làm clip chồng lên clip trước, nên video ngắn đi đúng bằng thời gian chuyển cảnh.
 - `at` phải nằm trong độ dài video đã ghép.
-- `file` nên là đường dẫn đầy đủ, dùng dấu `/`. Nếu chỉ biết tên file, ghi đúng tên; ActionCut tìm trong thư viện và cạnh file JSON.
-- Mỗi file JSON là một phương án dựng trọn vẹn. Người dùng có thể nhập nhiều file vào một dự án, xem thử từng file rồi chọn một. Nếu được nhờ làm nhiều phương án, viết mỗi phương án một file và đặt tên file dễ phân biệt.
+- `file` nên là đường dẫn đầy đủ, dùng dấu `/`. Nếu chỉ biết tên file, ghi đúng tên; ActionCut tìm trong thư viện và cạnh bản chỉnh sửa.
+- Mỗi bản chỉnh sửa là một phương án dựng trọn vẹn. Người dùng có thể nhập nhiều file vào một dự án, xem thử từng file rồi chọn một. Nếu được nhờ làm nhiều phương án, viết mỗi phương án một file và đặt tên file dễ phân biệt.
 - Chỉ ghi những gì cần đổi. Mục bỏ trống dùng giá trị mặc định. Tên mục viết sai sẽ bị báo lỗi, và file có lỗi thì không nạp phần nào.
 
 - **Ảnh** viết như một clip: `file` là ảnh, `start` bỏ trống, `end` là số giây ảnh hiện (mặc định 5). Đặt `zoom` và `zoom_end` khác nhau để ảnh chuyển động nhẹ. Muốn ảnh đè lên video thì đặt trong `overlays`. Logo PNG nền trong suốt vẫn giữ phần trong suốt; đặt `rect` nhỏ ở góc và `"fit": "fit"` để không bị cắt.

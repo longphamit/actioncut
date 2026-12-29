@@ -15,6 +15,8 @@ pub struct Watching {
     looked: Option<Instant>,
     /// Shown instead of the library.
     open: bool,
+    /// The stickers and music that come with ActionCut are shown instead.
+    stock: bool,
     /// The newest call the person has had in view.
     seen: String,
     /// The mark of the saved project, with the revision and name it was worked out for.
@@ -112,9 +114,9 @@ fn headline(e: &Entry, p: &Project) -> String {
         "white_balance" => format!("Cân bằng trắng {}", item()),
         "get_project" => "Đọc project".into(),
         "create_project" => "Tạo project".into(),
-        "plan_format" => "Xem mẫu file kế hoạch".into(),
-        "import_plan" => "Nạp file kế hoạch".into(),
-        "use_plan" => "Chọn file JSON để dùng".into(),
+        "plan_format" => "Xem mẫu bản chỉnh sửa".into(),
+        "import_plan" => "Nạp bản chỉnh sửa".into(),
+        "use_plan" => "Chọn bản chỉnh sửa để dùng".into(),
         "delete_project" => "Ẩn project".into(),
         "set_project_size" => "Đổi khung hình".into(),
         "add_clips" => "Thêm clip".into(),
@@ -208,20 +210,30 @@ impl App {
     /// The left panel: the library, or what agents are doing.
     pub(super) fn side(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let mut open = self.watching.open;
-            ui.selectable_value(&mut open, false, "📚 Thư viện");
+        ui.horizontal_wrapped(|ui| {
+            let mut open = (self.watching.open, self.watching.stock);
+            ui.selectable_value(&mut open, (false, false), "📚 Thư viện");
+            if !crate::stock::all().stickers.is_empty() || !crate::stock::all().music.is_empty() {
+                ui.selectable_value(&mut open, (false, true), "🎁 Kho nhãn dán, nhạc");
+            }
             let busy = self.watching.log.entries.last().is_some_and(|e| !e.done && now() - e.time < 600.0);
             let title = match (busy, self.watching.unseen()) {
                 (true, _) => "Hoạt động của agent ●".to_string(),
                 (false, 0) => "Hoạt động của agent".into(),
                 (false, n) => format!("Hoạt động của agent ({n})"),
             };
-            ui.selectable_value(&mut open, true, title);
-            self.watching.open = open;
+            ui.selectable_value(&mut open, (true, false), title);
+            (self.watching.open, self.watching.stock) = open;
         });
         ui.separator();
-        if self.watching.open { self.activity(ui) } else { self.library(ui) }
+        match (self.watching.open, self.watching.stock) {
+            (true, _) => self.activity(ui),
+            (_, true) => self.stock(ui),
+            _ => {
+                egui::ScrollArea::vertical().id_salt("library").auto_shrink(false).show(ui, |ui| self.library(ui));
+            }
+        }
+        self.carried(ui);
     }
 
     fn activity(&mut self, ui: &mut egui::Ui) {
