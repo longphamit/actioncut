@@ -176,14 +176,17 @@ impl Grade {
     pub fn apply(&self, pixels: &mut [u16]) {
         pixels.par_chunks_mut(3 * 4096).for_each(|chunk| {
             for px in chunk.as_chunks_mut::<3>().0 {
-                let mut v = px.map(|c| c as f32 / 65535.0);
-                if let Some(l) = &self.lut {
-                    v = l.apply(v);
-                }
                 let look_up = |t: &[f32], v: f32| t[(v.clamp(0.0, 1.0) * 65535.0 + 0.5) as usize];
-                if let Some(c) = &self.basic {
-                    v = std::array::from_fn(|i| look_up(&c[i], v[i]));
-                }
+                let mut v = match (&self.lut, &self.basic) {
+                    // Without a LUT the original u16 is already the exact table index.
+                    (None, Some(c)) => std::array::from_fn(|i| c[i][px[i] as usize]),
+                    (lut, basic) => {
+                        let mut v = px.map(|c| c as f32 / 65535.0);
+                        if let Some(l) = lut { v = l.apply(v); }
+                        if let Some(c) = basic { v = std::array::from_fn(|i| look_up(&c[i], v[i])); }
+                        v
+                    }
+                };
                 if let Some(t) = &self.tone {
                     let k = look_up(t, 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]);
                     v = v.map(|c| c * k);

@@ -156,6 +156,8 @@ pub struct Renderer {
     pub w: usize,
     pub h: usize,
     layout: Vec<Placed>,
+    /// Sorted once per edit, including overlays that may start between two cuts.
+    starts: Vec<(i64, u32, usize, usize)>,
     total: i64,
     max_side: Option<u32>,
     proxies: bool,
@@ -178,12 +180,18 @@ fn even(v: f64) -> usize {
 impl Renderer {
     /// `max_height` renders a smaller picture for previews; `proxies` reads the camera's LRF files.
     pub fn new(project: &Project, max_side: Option<u32>, proxies: bool) -> Result<Self> {
-        let p = project.clone();
+        let p = project.active_timeline();
         let short = p.width.min(p.height);
         let k = max_side.map_or(1.0, |m| (m as f64 / short as f64).min(1.0));
         let (w, h) = (even(p.width as f64 * k), even(p.height as f64 * k));
         let layout = p.layout();
-        let total = p.total_frames();
+        let total = layout.last().map_or(0, |l| l.start + l.len);
+        let mut starts: Vec<_> = layout.iter().map(|l| (l.start, p.clips[l.index].id, w, h)).collect();
+        starts.extend(p.overlays.iter().filter_map(|o| {
+            let (_, _, rw, rh) = area(o.rect, w, h);
+            (rw > 0 && rh > 0).then(|| (p.frames(o.at), o.clip.id, rw, rh))
+        }));
+        starts.sort_by_key(|s| s.0);
         if total == 0 {
             bail!("the project has no clips yet");
         }
@@ -217,7 +225,7 @@ impl Renderer {
             let layer = setter.draw(&style, w as u32, h as u32);
             text.push(Cached { from: p.frames(c.start), to: p.frames(c.end), fade: 0, layer });
         }
-        Ok(Renderer { p, w, h, layout, total, max_side, proxies, sources: HashMap::new(), warm: HashMap::new(), text })
+        Ok(Renderer { p, w, h, layout, starts, total, max_side, proxies, sources: HashMap::new(), warm: HashMap::new(), text })
     }
 
     /// Takes over a changed project. Files that are still read the same way stay open, so dragging a
@@ -272,19 +280,15 @@ impl Renderer {
     pub fn look_ahead(&mut self, n: i64, ahead: i64) {
         // Each one is a program that holds pictures in memory.
         const MOST: usize = 2;
-        let mut soon: Vec<(i64, &Clip, usize, usize)> = self.layout.iter().map(|l| (l.start, &self.p.clips[l.index], self.w, self.h)).collect();
-        soon.extend(self.p.overlays.iter().map(|o| {
-            let (_, _, w, h) = area(o.rect, self.w, self.h);
-            (self.p.frames(o.at), &o.clip, w, h)
-        }));
-        soon.retain(|(at, _, w, h)| *at > n && *at <= n + ahead && *w > 0 && *h > 0);
-        soon.sort_by_key(|s| s.0);
-        soon.truncate(MOST);
-        self.warm.retain(|id, _| soon.iter().any(|s| s.1.id == *id));
-        for (_, c, w, h) in soon {
-            if self.sources.contains_key(&c.id) || self.warm.contains_key(&c.id) {
+        let first = self.starts.partition_point(|s| s.0 <= n);
+        let soon = &self.starts[first..(first + MOST).min(self.starts.len())];
+        let soon = &soon[..soon.partition_point(|s| s.0 <= n.saturating_add(ahead))];
+        self.warm.retain(|id, _| soon.iter().any(|s| s.1 == *id));
+        for &(_, id, w, h) in soon {
+            if self.sources.contains_key(&id) || self.warm.contains_key(&id) {
                 continue;
             }
+            let Some(c) = self.p.clips.iter().chain(self.p.overlays.iter().map(|o| &o.clip)).find(|c| c.id == id) else { continue };
             let (send, ready) = channel();
             self.warm.insert(c.id, Warm { clip: c.clone(), room: (w, h), ready });
             // The decoder only needs the time base, even for projects with many alternative edits.
@@ -345,11 +349,16 @@ impl Renderer {
         // Ease in and out, so a push-in does not start with a jolt.
         let part = part * part * (3.0 - 2.0 * part);
         let step = s.zoom_max / (c.zoom + (c.zoom_end - c.zoom) * part);
-        let mut out = vec![0u16; rw * rh * 3];
-        if c.fit == Fit::Blur {
-            blurred_fill(src, s.dw, s.dh, &mut out, rw, rh);
-        }
-        place(src, s.dw, s.dh, &mut out, rw, rh, step, c.focus_x, c.focus_y);
+        let mut out = if (s.dw, s.dh) == (rw, rh) && step == 1.0 {
+            src.clone()
+        } else {
+            let mut out = vec![0u16; rw * rh * 3];
+            if c.fit == Fit::Blur {
+                blurred_fill(src, s.dw, s.dh, &mut out, rw, rh);
+            }
+            place(src, s.dw, s.dh, &mut out, rw, rh, step, c.focus_x, c.focus_y);
+            out
+        };
         let solid = s.cutout.as_ref().map(|(_, solid)| {
             let mut out = vec![0u16; rw * rh * 3];
             place(solid, s.dw, s.dh, &mut out, rw, rh, step, c.focus_x, c.focus_y);
@@ -368,23 +377,28 @@ impl Renderer {
     pub fn frame(&mut self, n: i64) -> Result<Vec<u16>> {
         let n = n.clamp(0, self.total - 1);
         let (w, h) = (self.w, self.h);
-        let active: Vec<Placed> = self.layout.iter().copied().filter(|l| n >= l.start && n < l.start + l.len).collect();
+        // Transitions never extend past the following clip, so ends are ordered too.
+        let first = self.layout.partition_point(|l| l.start + l.len <= n);
+        let active = first..self.layout.partition_point(|l| l.start <= n);
         let overlays: Vec<_> = self
             .p
             .overlays
             .iter()
-            .map(|o| (o.clone(), self.p.frames(o.at), self.p.clip_len(&o.clip)))
+            .map(|o| (o, self.p.frames(o.at), self.p.clip_len(&o.clip)))
             .filter(|(_, at, len)| n >= *at && n < at + len)
+            .map(|(o, at, len)| (o.clone(), at, len))
             .collect();
-        let keep: Vec<u32> = active.iter().map(|l| self.p.clips[l.index].id).chain(overlays.iter().map(|o| o.0.clip.id)).collect();
-        let done: Vec<Source> = self.sources.extract_if(|id, _| !keep.contains(id)).map(|(_, s)| s).collect();
+        let keep = |id: u32| self.layout[active.clone()].iter().any(|l| self.p.clips[l.index].id == id)
+            || overlays.iter().any(|o| o.0.clip.id == id);
+        let done: Vec<Source> = self.sources.extract_if(|id, _| !keep(*id)).map(|(_, s)| s).collect();
         if !done.is_empty() {
             // Ending a decoder takes a moment too.
             std::thread::spawn(move || drop(done));
         }
 
         let mut out: Option<Vec<u16>> = None;
-        for l in active {
+        for index in active {
+            let l = self.layout[index];
             let c = self.p.clips[l.index].clone();
             let i = n - l.start;
             let (mut pic, solid) = self.picture(&c, i, l.len, w, h)?;
@@ -628,13 +642,22 @@ pub fn export_part(p: &Project, e: &Export, frames: Range<i64>, max_side: Option
     let mut r = Renderer::new(p, max_side, e.draft)?;
     let sound = out.with_extension("sound.tmp");
     let part = out.with_extension("part.mp4");
-    // Taken right away, so a second export started now picks another name.
-    std::fs::File::create(&sound)?;
+    // Two processes may have picked the same unused name before either worker started.
+    let mut audio_file = std::fs::File::create_new(&sound)?;
+    if out.exists() || part.exists() {
+        drop(audio_file);
+        let _ = std::fs::remove_file(&sound);
+        bail!("{} is already in use", out.display());
+    }
     let result = (|| -> Result<String> {
+        if stop.load(Ordering::Relaxed) { bail!("cancelled"); }
         let mix = audio::mix(p)?;
+        if stop.load(Ordering::Relaxed) { bail!("cancelled"); }
         let at = |n: i64| ((p.seconds(n) * audio::RATE as f64).round() as usize * 2).min(mix.samples.len());
         let end = if frames.end == r.total() { mix.samples.len() } else { at(frames.end) };
-        std::fs::write(&sound, bytemuck::cast_slice(&mix.samples[at(frames.start)..end]))?;
+        audio_file.write_all(bytemuck::cast_slice(&mix.samples[at(frames.start)..end]))?;
+        drop(audio_file);
+        drop(mix.samples);
         let mut c = ff::ffmpeg()?;
         c.args(["-y", "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", &format!("{}x{}", r.w, r.h)]);
         c.args(["-r", &format!("{}/{}", p.fps_num, p.fps_den), "-i", "pipe:0"]);
@@ -660,7 +683,9 @@ pub fn export_part(p: &Project, e: &Export, frames: Range<i64>, max_side: Option
             s
         });
         // Pictures are made on this thread while a second one feeds the encoder.
-        let (send, receive) = std::sync::mpsc::sync_channel::<Vec<u16>>(3);
+        // Keep the pipe fed without queuing three 48 MiB pictures at 4K.
+        let capacity = (64 * 1024 * 1024 / (r.w * r.h * 6)).clamp(1, 3);
+        let (send, receive) = std::sync::mpsc::sync_channel::<Vec<u16>>(capacity);
         let writer = std::thread::spawn(move || -> std::io::Result<()> {
             for f in receive {
                 pipe.write_all(bytemuck::cast_slice(&f))?;

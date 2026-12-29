@@ -64,7 +64,7 @@ impl App {
         self.save_now();
         self.picking = None;
         let (send, result) = channel();
-        let (p, ctx) = (self.p.clone(), self.player.context().clone());
+        let (p, ctx) = (self.p.active_timeline(), self.player.context().clone());
         self.balancing = Some(Balancing { id, project: p.name.clone(), auto: point.is_none(), result });
         std::thread::spawn(move || {
             let _ = send.send(look::white_balance(&p, id, point).map_err(|e| format!("{e:#}")));

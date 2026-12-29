@@ -84,7 +84,7 @@ Chạy test: `cargo test`.
 
 ## Cửa sổ kéo thả
 
-Mở ActionCut từ Desktop hoặc menu Start để vào trang danh sách dự án. Tạo dự án mới hoặc chọn dự án đã có để tiếp tục. Cửa sổ và Claude dùng chung project trong `Videos/ActionCut`, bên nào sửa thì bên kia thấy.
+Mở ActionCut từ Desktop hoặc menu Start để vào **Dự án của bạn**. Mỗi thẻ hiển thị ảnh từ đoạn đầu tiên, thời lượng, số đoạn, độ phân giải và fps. Ảnh bìa lấy từ video nguồn nên chưa có màu, chữ và lớp phủ của bản dựng. Bấm ảnh hoặc tên để mở dự án. Gõ tên vào ô tìm kiếm hoặc đổi giữa **Mới sửa gần đây** và **Tên A–Z**. Cửa sổ và Claude dùng chung project trong `Videos/ActionCut`, bên nào sửa thì bên kia thấy.
 
 - Khi tạo dự án, mặc định khung hình theo video đầu tiên đưa vào thư viện hoặc hàng Video chính. Cũng có thể chọn ngang 16:9 hoặc dọc 9:16, và đổi lại trong bảng Project.
 - Trang dự án có nút Xoá và yêu cầu xác nhận. Dự án bị ẩn khỏi danh sách; file `project.deleted.json`, lịch sử và video đã xuất vẫn nằm trong thư mục dự án để có thể khôi phục thủ công. Video gốc không bị xoá. Muốn khôi phục, đóng cửa sổ và MCP của ActionCut rồi đổi `project.deleted.json` thành `project.json`.

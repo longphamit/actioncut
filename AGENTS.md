@@ -73,6 +73,7 @@ người --> app/, edit.rs -------------------------------------+
 | `src/stock.rs`, `kho/` | Nhãn dán và nhạc đi kèm, gọi bằng `kho:<mã>`; danh sách, nguồn và giấy phép ở `kho/kho.json` |
 | `src/app/stock.rs` | Tab Kho, kéo nhãn dán trên hình |
 | `src/app/theme.rs` | Màu, bo góc, khoảng cách của cửa sổ |
+| `src/app/dashboard.rs` | Trang dự án, tìm và sắp xếp thẻ, đọc dữ liệu cùng ảnh bìa trên luồng nền |
 | `src/app/picture.rs` | Cân trắng, độ nét, đường cong, so trước và sau trên hình |
 | `src/app/activity.rs` | Tab "Hoạt động của agent" |
 | `src/bin/actioncut-app.rs` | Mở cửa sổ, đổi hệ đồ hoạ khi driver lỗi |
@@ -101,7 +102,15 @@ người --> app/, edit.rs -------------------------------------+
 - Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
 
-## Trạng thái (29/12/2026, bản 0.3.10)
+## Trạng thái (29/12/2026, bản 0.3.11)
+
+Đã build release cả ba exe, đóng gói NSIS và đối chiếu phiên bản 0.3.11 cùng SHA-256 của bộ cài sau khi chép. Chưa có thư mục kho. Qua MCP trên bản sao dự án, ảnh xem trước Điện ảnh 2 ở 0%, 50%, 100% trùng từng byte với ảnh cùng mức của 0.3.10 tại khung đã chọn. Chưa chạy test, cài đặt, xem cửa sổ hay đo tốc độ phát thực tế bản này.
+
+Bản 0.3.11 chuyển Trang chủ sang lưới thẻ co giãn (4 cột khi còn khoảng 1300 điểm hiển thị), tìm theo tên, sắp xếp theo thời gian sửa hoặc A–Z. Đọc thông tin dự án và ảnh bìa ở luồng nền. Ảnh lấy từ đoạn nguồn đầu tiên, chưa áp màu và chữ. Bộ cài ghi rõ icon cho lối tắt chính và dùng UTF-8 có BOM để giữ đúng tiếng Việt.
+
+Phần phát và xuất tìm đoạn bằng tìm kiếm nhị phân. Thanh timeline dùng chung một lần xếp đoạn mỗi lượt vẽ. Không còn quét hai thư mục lịch sử hoặc chép cả dự án trong bảng thông số mỗi khung. Luồng phát và trộn tiếng dùng chung bản sao của timeline đang chọn. Ảnh thu nhỏ trên timeline và trong thư viện được giới hạn 512 mục. Làm nét xử lý từng hàng ở lượt lọc dọc. Xuất video giải phóng bản trộn tiếng sau khi ghi file tạm, hàng đợi 4K giảm từ 3 khung xuống 1. Tạo dự án có khoá, xuất cùng tên dùng create_new để tránh ghi đè file tạm của tiến trình khác.
+
+Đo qua MCP 0.3.10 trên bản sao tạm của dự án test 4 ở giây 2. Bộ lọc Điện ảnh 2 có độ bão hoà 18,7%, 23,6%, 28,5% khi đặt mức 0, 0,5 và 1. Không thay đổi thang cường độ hay thông số bộ lọc. Chưa kéo trực tiếp trên cửa sổ. Theo yêu cầu dùng MCP, không điều khiển màn hình. Chưa chạy test, chưa đo fps bản mới hoặc xuất video mới.
 
 Đã build release trên Windows và đóng gói lại cả ba file exe bằng NSIS. Bộ cài 0.3.10 ở D:\actioncut\ActionCut-Setup.exe, đã kiểm tra phiên bản và đối chiếu SHA-256 sau khi chép. Chưa chạy bộ cài. Chưa có thư mục kho nên không kèm nhãn dán hay nhạc.
 
@@ -146,6 +155,13 @@ Mới thử trên Linux với video giả lập: kéo thả, cắt, tách, undo,
 Chưa thử: tiếng phát ra loa, footage thật từ Action 5 Pro, xuất bằng card đồ hoạ, mọi thứ trên Mac.
 
 ## Việc còn lại
+
+Ưu tiên sau rà soát 0.3.11 (đánh giá từ mã nguồn, chưa đo trên bản chạy)
+
+- Khi kéo thông số và agent đồng thời sửa cùng clip, `save_now` thay cả mục qua `replace_item`. Cần so sánh với phiên bản bắt đầu kéo để tránh ghi mất trường khác vừa sửa trên cùng clip.
+- Khi bấm phát, bộ trộn vẫn tạo cả đường tiếng. Riêng đệm stereo 48 kHz f32 cần khoảng 220 MiB cho 10 phút. Xem xét trộn theo đoạn, giữ đúng độ to, ducking và limiter.
+- `Renderer::update` vẫn dựng lại lớp chữ khi chỉ thay đổi màu. Đo thời gian trên dự án có nhiều phụ đề rồi cân nhắc dùng lại lớp không đổi. Kiểm tra độ trễ lưu dự án lớn và cập nhật thư viện nhiều file.
+- Xem trang dự án ở 1366×768, thử tìm, sắp xếp và xem thẻ video dọc. Kiểm tra lối tắt trên Windows Search sau khi cài, kể cả máy còn lối tắt tiếng Việt lỗi từ bản trước.
 
 0. Hoàn thiện ghép đôi DJI, kết nối Wi-Fi, duyệt và tải file về máy; thử thật với Action 4 và Action 5 Pro trên Windows/macOS. Giữ video gốc, không gửi ra ngoài máy.
 

@@ -49,21 +49,39 @@ pub struct Mix {
 }
 
 pub fn mix(p: &Project) -> Result<Mix> {
+    mix_inner(p, true)
+}
+
+/// Playback needs normalized samples but never displays the final loudness report.
+#[cfg(feature = "gui")]
+pub(crate) fn playback_samples(p: &Project) -> Result<Vec<f32>> {
+    Ok(mix_inner(p, false)?.samples)
+}
+
+fn mix_inner(p: &Project, report: bool) -> Result<Mix> {
     let sample = |frame: i64| (frame as i128 * RATE as i128 * p.fps_den as i128 / p.fps_num as i128) as usize;
     let secs = |s: f64| (s * RATE as f64).round().max(0.0) as usize;
-    let total = sample(p.total_frames());
+    let layout = p.layout();
+    let total = sample(layout.last().map_or(0, |l| l.start + l.len));
     let mut bus = vec![0f32; total * 2];
 
+    // Multiple cuts from one recording share a probe for the lifetime of this mix.
+    let mut files = std::collections::HashMap::new();
+    let mut audio_info = |path: &Path| -> Result<(bool, f64)> {
+        if let Some(&info) = files.get(path) {
+            return Ok(info);
+        }
+        let info = media::probe(path)?;
+        let audio = (info.has_audio, info.duration);
+        files.insert(path.to_owned(), audio);
+        Ok(audio)
+    };
     let mut add = |c: &Clip, start: i64, len: i64, xin: i64, xout: i64| -> Result<()> {
-        let info = media::probe(&c.file)?;
-        if c.mute || !info.has_audio {
+        let (from, to) = (sample(start), sample(start + len).min(total));
+        if c.mute || to <= from || !audio_info(&c.file)?.0 {
             return Ok(());
         }
         let pcm = decode(&c.file, c.start, c.end - c.start, c.speed)?;
-        let (from, to) = (sample(start), sample(start + len).min(total));
-        if to <= from {
-            return Ok(());
-        }
         let n = to - from;
         // 5 ms at a hard cut hides the click.
         let fade_in = sample(xin).max(secs(c.fade_in)).max(secs(0.005)).min(n);
@@ -76,7 +94,6 @@ pub fn mix(p: &Project) -> Result<Mix> {
         }
         Ok(())
     };
-    let layout = p.layout();
     for (i, pl) in layout.iter().enumerate() {
         let out = layout.get(i + 1).map_or(0, |n| n.overlap);
         add(&p.clips[pl.index], pl.start, pl.len, pl.overlap, out)?;
@@ -87,22 +104,23 @@ pub fn mix(p: &Project) -> Result<Mix> {
 
     let voice = p.music.iter().any(|m| m.duck_db > 0.0).then(|| loud_parts(&bus));
     for m in &p.music {
-        let info = media::probe(&m.file)?;
-        if !info.has_audio {
+        let (has_audio, duration) = audio_info(&m.file)?;
+        if !has_audio {
             return Err(anyhow!("{} has no sound", m.file.display()));
         }
         let from = secs(m.at).min(total);
         let n = m.duration.map_or(total - from, secs).min(total - from);
         let need = n as f64 / RATE as f64;
-        let pcm = decode(&m.file, m.start, if m.repeat { info.duration } else { need }, 1.0)?;
+        let pcm = decode(&m.file, m.start, if m.repeat { duration } else { need }, 1.0)?;
         let have = pcm.len() / 2;
         if have == 0 || n == 0 {
             continue;
         }
         let n = if m.repeat { n } else { n.min(have) };
         let (gain, low) = (db(m.volume_db), db(-m.duck_db));
+        let (fade_in, fade_out) = (secs(m.fade_in).min(n), secs(m.fade_out).min(n));
         for i in 0..n {
-            let mut g = gain * envelope(i, n, secs(m.fade_in).min(n), secs(m.fade_out).min(n));
+            let mut g = gain * envelope(i, n, fade_in, fade_out);
             if let Some(v) = &voice
                 && m.duck_db > 0.0
             {
@@ -114,13 +132,13 @@ pub fn mix(p: &Project) -> Result<Mix> {
         }
     }
 
-    if let (Some(target), Some(now)) = (p.target_lufs, loudness(&bus)?) {
+    if let Some(target) = p.target_lufs && let Some(now) = loudness(&bus)? {
         // Raising near-silence would only bring up noise.
         let gain = db((target - now).clamp(-40.0, 24.0));
         bus.iter_mut().for_each(|s| *s *= gain);
     }
     limit(&mut bus, db(CEILING_DB));
-    let lufs = loudness(&bus)?;
+    let lufs = if report { loudness(&bus)? } else { None };
     Ok(Mix { samples: bus, lufs })
 }
 

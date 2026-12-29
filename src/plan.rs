@@ -705,7 +705,7 @@ pub fn reset(p: &mut Project, origin: &Plan, only: Option<&[u32]>) -> Result<()>
 /// The edit as a plan has it, whether it is on the timeline or waiting.
 pub fn version(p: &Project, id: u32) -> Option<Project> {
     let x = p.plans.iter().find(|x| x.id == id)?;
-    let mut out = Project { plans: vec![], base: None, ..p.clone() };
+    let mut out = p.active_timeline();
     if !x.used {
         ([out.width, out.height], [out.fps_num, out.fps_den], out.target_lufs) = (x.size, x.fps, x.target_lufs);
         (out.clips, out.overlays, out.titles) = (x.clips.clone(), x.overlays.clone(), x.titles.clone());

@@ -75,38 +75,47 @@ pub fn sharpen(px: &mut [u16], w: usize, h: usize, amount: f32, scale: f32) {
         return;
     }
     let y: Vec<f32> = px.as_chunks::<3>().0.par_iter().with_min_len(1 << 14).map(|p| luma(p.map(|c| c as f32 / 65535.0))).collect();
-    let soft = blur(&y, w, h, 0.9 * scale.clamp(0.7, 4.0));
-    px.par_chunks_mut(w * 3).enumerate().for_each(|(r, row)| {
+    let sigma = 0.9 * scale.clamp(0.7, 4.0);
+    let n = (sigma * 2.5).ceil() as isize;
+    let mut k: Vec<f32> = (-n..=n).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
+    let sum: f32 = k.iter().sum();
+    k.iter_mut().for_each(|v| *v /= sum);
+    let mut wide = vec![0f32; w * h];
+    wide.par_chunks_mut(w).zip(y.par_chunks(w)).for_each(|(to, from)| {
+        // Accumulate contiguous runs in kernel order. Clamp only the edge pixels.
+        for (&weight, d) in k.iter().zip(-n..) {
+            let left = (-d).clamp(0, w as isize) as usize;
+            let right = d.clamp(0, w as isize) as usize;
+            let edge = if d < 0 { from[0] } else { from[w - 1] };
+            for v in &mut to[..left] {
+                *v += weight * edge;
+            }
+            for (v, &s) in to[left..w - right].iter_mut().zip(&from[right..w - left]) {
+                *v += weight * s;
+            }
+            for v in &mut to[w - right..] {
+                *v += weight * edge;
+            }
+        }
+    });
+    // Consume each vertical pass immediately instead of allocating a third full image.
+    px.par_chunks_mut(w * 3).enumerate().for_each_init(|| vec![0f32; w], |soft, (r, row)| {
+        soft.fill(0.0);
+        for (&weight, d) in k.iter().zip(-n..) {
+            let start = (r as isize + d).clamp(0, h as isize - 1) as usize * w;
+            for (v, &s) in soft.iter_mut().zip(&wide[start..start + w]) {
+                *v += weight * s;
+            }
+        }
         for (x, p) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             let i = r * w + x;
-            let d = y[i] - soft[i];
+            let d = y[i] - soft[x];
             let d = d * d.abs() / (d.abs() + 0.004);
             const HALO: f32 = 0.13;
             let add = HALO * (1.7 * amount * d / HALO).tanh();
             *p = p.map(|c| store(c as f32 / 65535.0 + add));
         }
     });
-}
-
-fn blur(src: &[f32], w: usize, h: usize, sigma: f32) -> Vec<f32> {
-    let n = (sigma * 2.5).ceil() as isize;
-    let k: Vec<f32> = (-n..=n).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
-    let sum: f32 = k.iter().sum();
-    let k: Vec<f32> = k.iter().map(|v| v / sum).collect();
-    let mut wide = vec![0f32; w * h];
-    wide.par_chunks_mut(w).zip(src.par_chunks(w)).for_each(|(to, from)| {
-        for (x, t) in to.iter_mut().enumerate() {
-            *t = k.iter().zip(-n..).map(|(k, d)| k * from[(x as isize + d).clamp(0, w as isize - 1) as usize]).sum();
-        }
-    });
-    let mut out = vec![0f32; w * h];
-    out.par_chunks_mut(w).enumerate().for_each(|(y, to)| {
-        for (k, d) in k.iter().zip(-n..) {
-            let from = &wide[(y as isize + d).clamp(0, h as isize - 1) as usize * w..][..w];
-            to.iter_mut().zip(from).for_each(|(t, f)| *t += k * f);
-        }
-    });
-    out
 }
 
 #[cfg(test)]

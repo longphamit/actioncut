@@ -30,6 +30,7 @@ enum Part {
 
 struct Item {
     kind: Kind,
+    index: usize,
     id: u32,
     rect: Rect,
 }
@@ -68,8 +69,7 @@ fn color(kind: Kind) -> Color32 {
     }
 }
 
-fn spans(p: &Project, kind: Kind) -> Vec<Span> {
-    let end = p.seconds(p.total_frames());
+fn spans(p: &Project, kind: Kind, layout: &[Placed], end: f64) -> Vec<Span> {
     match kind {
         Kind::Title => p.titles.iter().map(|t| Span { id: t.id, start: t.at, end: t.at + t.duration }).collect(),
         Kind::Overlay => {
@@ -78,8 +78,7 @@ fn spans(p: &Project, kind: Kind) -> Vec<Span> {
         Kind::Music => {
             p.music.iter().map(|m| Span { id: m.id, start: m.at, end: m.duration.map_or(end.max(m.at + 1.0), |d| m.at + d) }).collect()
         }
-        Kind::Main => p
-            .layout()
+        Kind::Main => layout
             .iter()
             .map(|l| Span { id: p.clips[l.index].id, start: p.seconds(l.start), end: p.seconds(l.start + l.len) })
             .collect(),
@@ -95,9 +94,11 @@ impl App {
     pub fn timeline(&mut self, ui: &mut egui::Ui) {
         let area = ui.available_rect_before_wrap();
         let view = Rect::from_min_max(pos2(area.left() + NAMES, area.top()), area.max);
+        let layout = self.p.layout();
+        let end = self.p.seconds(layout.last().map_or(0, |l| l.start + l.len));
         if self.fit_timeline {
             self.fit_timeline = false;
-            let total = self.p.seconds(self.p.total_frames()).max(5.0);
+            let total = end.max(5.0);
             self.scale = ((view.width() - 40.0) / total as f32).clamp(0.5, 400.0);
             self.scroll = 0.0;
         }
@@ -107,7 +108,7 @@ impl App {
         let mut placed = Vec::new();
         let mut y = area.top() + RULER + GAP;
         for (kind, name, lane) in [(Kind::Title, "Chữ", 24.0), (Kind::Overlay, "Lớp trên", 40.0), (Kind::Main, "Video chính", 62.0), (Kind::Music, "Nhạc", 28.0)] {
-            let s = spans(&self.p, kind);
+            let s = spans(&self.p, kind, &layout, end);
             let (lanes, count) = if kind == Kind::Main { (vec![0; s.len()], 1) } else { edit::lanes(&s) };
             let height = lane * count as f32 + GAP * (count - 1) as f32;
             rows.push(Row { kind, name, top: y, lane, height });
@@ -118,7 +119,7 @@ impl App {
         let t = |app: &App, px: f32| ((px - view.left() + app.scroll) / app.scale) as f64;
 
         let r = ui.interact(area, ui.scope_id().with("timeline"), Sense::click_and_drag());
-        self.zoom_and_scroll(ui, &r, view);
+        self.zoom_and_scroll(ui, &r, view, end as f32);
         let paint = ui.painter().with_clip_rect(area);
         paint.rect_filled(area, 10.0, theme::PANEL);
 
@@ -127,10 +128,10 @@ impl App {
             let back = Rect::from_min_size(pos2(area.left(), row.top), vec2(area.width(), row.height));
             paint.rect_filled(back.shrink2(vec2(4.0, 0.0)), 6.0, Color32::from_rgb(34, 36, 46));
             paint.text(back.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, row.name, FontId::proportional(12.0), Color32::from_gray(165));
-            for (s, lane) in s.iter().zip(lanes) {
+            for (index, (s, lane)) in s.iter().zip(lanes).enumerate() {
                 let top = row.top + *lane as f32 * (row.lane + GAP);
                 let rect = Rect::from_min_max(pos2(x(self, s.start), top), pos2(x(self, s.end).max(x(self, s.start) + 3.0), top + row.lane));
-                items.push(Item { kind: row.kind, id: s.id, rect });
+                items.push(Item { kind: row.kind, index, id: s.id, rect });
             }
         }
         let clip = ui.painter().with_clip_rect(view);
@@ -139,7 +140,7 @@ impl App {
                 self.draw_item(&clip, i, view);
             }
         }
-        self.draw_transitions(&clip, &rows, |s| x(self, s));
+        self.draw_transitions(&clip, &rows, &layout, |s| x(self, s));
         self.draw_ruler(&clip, view, |app, s| x(app, s));
 
         // Pointer: what is under it, and what a press starts.
@@ -312,8 +313,7 @@ impl App {
         }
     }
 
-    fn zoom_and_scroll(&mut self, ui: &egui::Ui, r: &egui::Response, view: Rect) {
-        let total = self.p.seconds(self.p.total_frames()) as f32;
+    fn zoom_and_scroll(&mut self, ui: &egui::Ui, r: &egui::Response, view: Rect, total: f32) {
         if r.contains_pointer() {
             let (zoom, wheel) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta()));
             if zoom != 1.0 {
@@ -358,8 +358,8 @@ impl App {
         let mut label = String::new();
         match i.kind {
             Kind::Main | Kind::Overlay => {
-                let c = self.p.clips.iter().chain(self.p.overlays.iter().map(|o| &o.clip)).find(|c| c.id == i.id).unwrap().clone();
-                self.film(&inside, &c, body, view);
+                let c = if i.kind == Kind::Main { &self.p.clips[i.index] } else { &self.p.overlays[i.index].clip };
+                let (file, start, end) = (c.file.clone(), c.start, c.end);
                 label = c.file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                 if c.speed != 1.0 {
                     label += &format!("  {}x", (c.speed * 100.0).round() / 100.0);
@@ -367,14 +367,15 @@ impl App {
                 if c.mute {
                     label += "  (tắt tiếng)";
                 }
+                self.film(&inside, &file, start, end, body, view);
             }
             Kind::Title => {
-                if let Some(t) = self.p.titles.iter().find(|t| t.id == i.id) {
+                if let Some(t) = self.p.titles.get(i.index) {
                     label = t.text.replace('\n', " ");
                 }
             }
             Kind::Music => {
-                if let Some(m) = self.p.music.iter().find(|m| m.id == i.id) {
+                if let Some(m) = self.p.music.get(i.index) {
                     label = m.file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                 }
             }
@@ -388,11 +389,14 @@ impl App {
     }
 
     /// Thumbnails along a clip, each from the moment it stands over.
-    fn film(&mut self, paint: &egui::Painter, c: &Clip, body: Rect, view: Rect) {
-        let Some(info) = self.infos.get(&c.file).cloned() else {
-            self.loader.ask(Job::Probe(c.file.clone()));
+    fn film(&mut self, paint: &egui::Painter, file: &Path, start: f64, end: f64, body: Rect, view: Rect) {
+        let Some(info) = self.infos.get(file) else {
+            self.loader.ask(Job::Probe(file.to_path_buf()));
             return;
         };
+        if !info.has_video || info.width == 0 || info.height == 0 || body.width() <= 0.0 || body.height() <= 0.0 {
+            return;
+        }
         let size = vec2(body.height() * info.width as f32 / info.height.max(1) as f32, body.height());
         let first = ((view.left() - body.left()) / size.x).max(0.0) as i32;
         let mut n = first;
@@ -400,8 +404,8 @@ impl App {
             let left = body.left() + n as f32 * size.x;
             let part = ((left + size.x / 2.0 - body.left()) / body.width()).min(1.0) as f64;
             // Half-second steps, so zooming reuses pictures.
-            let time = ((c.start + (c.end - c.start) * part) * 2.0).round() / 2.0;
-            if let Some(texture) = self.thumb(&c.file, time) {
+            let time = ((start + (end - start) * part) * 2.0).round() / 2.0;
+            if let Some(texture) = self.thumb(file, time) {
                 paint.image(texture, Rect::from_min_size(pos2(left, body.top()), size), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::from_gray(200));
             }
             n += 1;
@@ -412,15 +416,17 @@ impl App {
         // A photo looks the same at every moment.
         let time = if media::has_ext(file, media::IMAGE_EXT) { 0.0 } else { time };
         let key = (file.to_path_buf(), (time * 10.0).round().max(0.0) as u32);
-        if let Some(t) = self.thumbs.get(&key) {
+        if let Some((t, tick)) = self.thumbs.get_mut(&key) {
+            self.thumb_tick += 1;
+            *tick = self.thumb_tick;
             return t.as_ref().map(|t| t.id());
         }
         self.loader.ask(Job::Thumb(key.0, key.1));
         None
     }
 
-    fn draw_transitions(&self, paint: &egui::Painter, rows: &[Row], x: impl Fn(f64) -> f32) {
-        for l in self.p.layout().iter().filter(|l| l.overlap > 0) {
+    fn draw_transitions(&self, paint: &egui::Painter, rows: &[Row], layout: &[Placed], x: impl Fn(f64) -> f32) {
+        for l in layout.iter().filter(|l| l.overlap > 0) {
             let (a, b) = (x(self.p.seconds(l.start)), x(self.p.seconds(l.start + l.overlap)));
             let r = Rect::from_min_max(pos2(a, rows[2].top), pos2(b, rows[2].top + rows[2].height));
             paint.rect_filled(r, 0.0, Color32::from_white_alpha(45));

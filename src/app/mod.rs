@@ -2,6 +2,7 @@
 //! one video: every change is saved at once, and changes made elsewhere show up here.
 
 mod activity;
+mod dashboard;
 mod loader;
 mod picture;
 mod player;
@@ -84,6 +85,7 @@ pub struct App {
     /// The project as shown. During a drag it is ahead of the file until the button is let go.
     p: Project,
     saved: Project,
+    history_buttons: (bool, bool),
     stamp: Option<SystemTime>,
     checked: Instant,
     open: bool,
@@ -110,7 +112,8 @@ pub struct App {
     infos: HashMap<PathBuf, MediaInfo>,
     broken: HashMap<PathBuf, String>,
     pending_size: Option<(String, PathBuf)>,
-    thumbs: HashMap<(PathBuf, u32), Option<egui::TextureHandle>>,
+    thumbs: HashMap<(PathBuf, u32), (Option<egui::TextureHandle>, u64)>,
+    thumb_tick: u64,
     loader: Loader,
     camera_scanning: bool,
     camera_result: Option<Result<Vec<crate::camera::Candidate>, String>>,
@@ -119,6 +122,7 @@ pub struct App {
     logo: egui::TextureHandle,
 
     watching: Watching,
+    home: dashboard::Home,
     compare: Option<Compare>,
     /// A clip whose white balance is being worked out, or whose white spot the person is about to click.
     balancing: Option<picture::Balancing>,
@@ -161,6 +165,7 @@ impl App {
             store: Store { dir: projects },
             p: empty.clone(),
             saved: empty,
+            history_buttons: (false, false),
             stamp: None,
             checked: Instant::now(),
             open: false,
@@ -182,6 +187,7 @@ impl App {
             broken: HashMap::new(),
             pending_size: None,
             thumbs: HashMap::new(),
+            thumb_tick: 0,
             loader: Loader::new(&cc.egui_ctx),
             camera_scanning: false,
             camera_result: None,
@@ -193,6 +199,7 @@ impl App {
                 cc.egui_ctx.load_texture("logo", image, egui::TextureOptions::LINEAR)
             },
             watching: Watching::default(),
+            home: dashboard::Home::default(),
             compare: None,
             balancing: None,
             picking: None,
@@ -272,6 +279,7 @@ impl App {
 
     /// Shows a version that is on disk.
     fn take(&mut self, p: Project) {
+        self.history_buttons = self.store.can_step(&p.name);
         self.saved = p.clone();
         self.p = p;
         self.list_used();
@@ -624,7 +632,16 @@ impl App {
                 }
                 Done::Thumb(p, t, picture) => {
                     let texture = picture.map(|i| ctx.load_texture("thumb", i, Default::default()));
-                    self.thumbs.insert((p, t), texture);
+                    // Evict in batches so long footage cannot keep growing GPU memory.
+                    if self.thumbs.len() >= 512 {
+                        let mut ages: Vec<_> = self.thumbs.values().map(|(_, tick)| *tick).collect();
+                        let cutoff = *ages.select_nth_unstable(63).1;
+                        for ((file, time), _) in self.thumbs.extract_if(|_, (_, tick)| *tick <= cutoff) {
+                            self.loader.forget_thumb(file, time);
+                        }
+                    }
+                    self.thumb_tick += 1;
+                    self.thumbs.insert((p, t), (texture, self.thumb_tick));
                 }
                 Done::Rewrite(project, id, result) => {
                     let same = self.open && self.p.name == project;
@@ -665,7 +682,7 @@ impl App {
             if self.player.playing() {
                 self.frame = p.frame;
             }
-            let image = egui::ColorImage::from_rgb(p.size, &p.rgb);
+            let image = p.image;
             match &mut self.picture {
                 Some(t) => t.set(image, Default::default()),
                 None => self.picture = Some(ctx.load_texture("picture", image, Default::default())),
@@ -1020,6 +1037,7 @@ impl App {
                 self.player.stop();
                 self.remember();
                 self.open = false;
+                self.home.refresh();
                 self.pending_size = None;
                 (self.files, self.folders, self.hidden) = (vec![], vec![], vec![]);
                 self.remember();
@@ -1042,7 +1060,7 @@ impl App {
                 self.dialog = Dialog::New;
             }
             ui.separator();
-            let (undo, redo) = if self.open { self.store.can_step(&self.p.name) } else { (false, false) };
+            let (undo, redo) = self.history_buttons;
             if ui.add_enabled(undo, egui::Button::new("⟲ Hoàn tác")).on_hover_text("Ctrl+Z").clicked() {
                 self.step(true);
             }
@@ -1062,13 +1080,13 @@ impl App {
         });
     }
 
-    fn dashboard(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(24.0);
+    fn dashboard_header(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(12.0);
         ui.horizontal(|ui| {
             ui.add(egui::Image::new((self.logo.id(), vec2(40.0, 40.0))));
-            ui.label(RichText::new("Dự án của bạn").size(24.0).strong());
+            ui.label(RichText::new("ActionCut").size(24.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(theme::main_button("➕ Dự án mới")).clicked() {
+                if ui.add_sized([132.0, 34.0], theme::main_button("➕ Dự án mới")).clicked() {
                     self.dialog = Dialog::New;
                 }
                 self.plan_button(ui);
@@ -1083,29 +1101,6 @@ impl App {
                     self.say(saved.map(|()| format!("Đã lưu {}", f.display())).map_err(Into::into));
                 }
             });
-        });
-        ui.add_space(8.0);
-        ui.label("Chọn một dự án để tiếp tục chỉnh sửa video.");
-        ui.separator();
-        let projects = self.store.list();
-        if projects.is_empty() {
-            ui.add_space(24.0);
-            ui.label("Chưa có dự án nào. Bấm Dự án mới để bắt đầu.");
-        }
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for name in projects {
-                ui.horizontal(|ui| {
-                    if ui.add_sized([420.0, 44.0], egui::Button::new(RichText::new(format!("🎬  {name}")).size(15.0))).clicked() {
-                        self.open_project(&name);
-                    }
-                    if ui.add_enabled(self.exporting.is_none() || self.p.name != name, egui::Button::new("🗑 Xoá"))
-                        .on_hover_text("Không thể xoá dự án đang xuất video")
-                        .clicked() {
-                        self.delete_project = Some(name.clone());
-                    }
-                });
-                ui.add_space(4.0);
-            }
         });
     }
 
@@ -1147,11 +1142,12 @@ impl App {
         let (mut add, mut hide) = (None, None);
         const ROW: f32 = 58.0;
         ui.scope(|ui| {
-            for file in self.files.clone() {
+            for index in 0..self.files.len() {
                 let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), egui::Sense::click_and_drag());
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
+                let file = self.files[index].clone();
                 if !self.infos.contains_key(&file) && !self.broken.contains_key(&file) {
                     self.loader.ask(Job::Probe(file.clone()));
                 }
@@ -1328,21 +1324,27 @@ impl App {
             if self.selected.is_none() {
                 ui.strong("Clip tại vị trí phát");
             }
-            let before = self.p.clone();
             let limit = |infos: &HashMap<PathBuf, MediaInfo>, c: &Clip| infos.get(&c.file).map_or(c.end, |i| i.duration);
-            if let Some(i) = self.p.clips.iter().position(|c| c.id == id) {
-                let end = limit(&self.infos, &self.p.clips[i]);
-                ask = clip_panel(ui, &mut self.p.clips[i], Some(end), i > 0).map(|a| (id, a));
+            if let Some((i, c)) = self.p.clips.iter_mut().enumerate().find(|(_, c)| c.id == id) {
+                let before = c.clone();
+                let end = limit(&self.infos, c);
+                ask = clip_panel(ui, c, Some(end), i > 0).map(|a| (id, a));
+                if *c != before { changed.push(id); }
             } else if let Some(o) = self.p.overlays.iter_mut().find(|o| o.clip.id == id) {
+                let before = o.clone();
                 overlay_panel(ui, o);
                 let end = limit(&self.infos, &o.clip);
                 ask = clip_panel(ui, &mut o.clip, Some(end), false).map(|a| (id, a));
+                if *o != before { changed.push(id); }
             } else if let Some(t) = self.p.titles.iter_mut().find(|t| t.id == id) {
+                let before = t.clone();
                 title_panel(ui, t);
+                if *t != before { changed.push(id); }
             } else if let Some(m) = self.p.music.iter_mut().find(|m| m.id == id) {
+                let before = m.clone();
                 music_panel(ui, m);
+                if *m != before { changed.push(id); }
             }
-            if self.p != before { changed = vec![id]; }
         });
         if !changed.is_empty() {
             self.touch(&changed);
@@ -1624,7 +1626,7 @@ impl App {
                 ui.horizontal(|ui| {
                     if ui.button("Xoá dự án").clicked() {
                         match self.store.remove(&name) {
-                            Ok(()) => { self.shelves.remove(&name); self.remember(); self.say(Ok(format!("Đã xoá dự án {name}"))); close = true; }
+                            Ok(()) => { self.shelves.remove(&name); self.home.refresh(); self.remember(); self.say(Ok(format!("Đã xoá dự án {name}"))); close = true; }
                             Err(e) => { self.say(Err(e)); close = true; }
                         }
                     }
@@ -1636,7 +1638,7 @@ impl App {
     }
 
     fn start_export(&mut self) {
-        let mut p = self.p.clone();
+        let mut p = self.p.active_timeline();
         if self.export_final && self.export_size != 0 {
             match render::output_size(p.width, p.height, self.export_size) {
                 Ok((w, h)) => (p.width, p.height) = (w, h),
@@ -2046,7 +2048,7 @@ impl eframe::App for App {
             egui::Panel::right("inspector").default_size(352.0).min_size(330.0).show_separator_line(false).frame(theme::tile().inner_margin(egui::Margin { right: 18, ..egui::Margin::symmetric(10, 6) })).show(ui, |ui| self.inspector(ui));
             egui::CentralPanel::default().frame(theme::tile()).show(ui, |ui| self.monitor(ui));
         } else {
-            egui::CentralPanel::default().frame(theme::tile().inner_margin(egui::Margin::symmetric(28, 8))).show(ui, |ui| self.dashboard(ui));
+            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(theme::BASE).inner_margin(egui::Margin::symmetric(30, 12))).show(ui, |ui| self.dashboard(ui));
         }
         self.dialogs(&ctx);
         self.save_touched(&ctx);

@@ -319,6 +319,21 @@ pub struct Placed {
 }
 
 impl Project {
+    /// Only the live timeline is needed by playback, mixing and rendering.
+    pub(crate) fn active_timeline(&self) -> Self {
+        Self {
+            name: self.name.clone(),
+            clips: self.clips.clone(),
+            overlays: self.overlays.clone(),
+            titles: self.titles.clone(),
+            music: self.music.clone(),
+            subtitles: self.subtitles.clone(),
+            plans: vec![],
+            base: None,
+            ..*self
+        }
+    }
+
     pub fn new(name: &str, width: u32, height: u32, fps: (u32, u32)) -> Self {
         Project {
             format: 1,
@@ -531,10 +546,11 @@ impl Store {
 
     pub fn create(&self, p: &Project) -> Result<()> {
         let dir = self.folder(&p.name)?;
+        std::fs::create_dir_all(dir.join("history"))?;
+        let _turn = self.lock(&p.name)?;
         if dir.join("project.json").exists() || dir.join("project.deleted.json").exists() {
             bail!("a project named {:?} already exists", p.name);
         }
-        std::fs::create_dir_all(dir.join("history"))?;
         write_json(&dir.join("project.json"), p)
     }
 
@@ -637,7 +653,10 @@ impl Store {
 
     /// Whether undo and redo have somewhere to go.
     pub fn can_step(&self, name: &str) -> (bool, bool) {
-        let has = |pile: &str| self.folder(name).is_ok_and(|d| !steps(&d.join(pile)).is_empty());
+        let has = |pile: &str| self.folder(name).is_ok_and(|d| {
+            std::fs::read_dir(d.join(pile)).into_iter().flatten().flatten()
+                .any(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+        });
         (has("history"), has("redo"))
     }
 }

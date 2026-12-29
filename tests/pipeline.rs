@@ -70,6 +70,41 @@ fn transitions_overlap_and_shorten_the_edit() {
 }
 
 #[test]
+fn an_export_never_truncates_another_jobs_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = project(vec![clip(1, Path::new("unused.mp4"), 0.0, 1.0, 1.0)], 50);
+    let output = dir.path().join("busy.mp4");
+    let how = Export { draft: true, encoder: Encoder::X264 };
+    for ext in ["sound.tmp", "part.mp4", "mp4"] {
+        let taken = output.with_extension(ext);
+        std::fs::write(&taken, b"already here").unwrap();
+        assert!(export(&p, &how, &output, &AtomicI64::new(0), &AtomicBool::new(false)).is_err());
+        assert_eq!(std::fs::read(&taken).unwrap(), b"already here");
+        std::fs::remove_file(taken).unwrap();
+        assert!(!output.with_extension("sound.tmp").exists());
+    }
+}
+
+#[test]
+fn two_creators_cannot_replace_each_others_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store { dir: dir.path().to_path_buf() };
+    let start = std::sync::Barrier::new(2);
+    let create = |fps| {
+        let p = Project::new("same", 320, 180, (fps, 1));
+        start.wait();
+        store.create(&p).ok().map(|_| fps)
+    };
+    let winners = std::thread::scope(|s| {
+        let one = s.spawn(|| create(25));
+        let two = s.spawn(|| create(50));
+        [one.join().unwrap(), two.join().unwrap()]
+    });
+    let rates: Vec<_> = winners.into_iter().flatten().collect();
+    assert_eq!(rates, vec![store.load("same").unwrap().fps_num]);
+}
+
+#[test]
 fn selected_export_resolution_preserves_orientation_and_project_size() {
     assert_eq!(actioncut::render::output_size(1920, 1080, 720).unwrap(), (1280, 720));
     assert_eq!(actioncut::render::output_size(720, 1280, 1080).unwrap(), (1080, 1920));

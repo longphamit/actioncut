@@ -2,7 +2,7 @@
 
 use crate::audio;
 use crate::model::Project;
-use crate::render::{Renderer, to_rgb8};
+use crate::render::Renderer;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -12,8 +12,7 @@ use std::time::{Duration, Instant};
 
 pub struct Picture {
     pub frame: i64,
-    pub size: [usize; 2],
-    pub rgb: Vec<u8>,
+    pub image: egui::ColorImage,
 }
 
 /// Playing time in seconds. The sound callback moves it on; without a sound device the wall clock does.
@@ -35,7 +34,7 @@ impl Clock {
 }
 
 enum Order {
-    Project(Box<Project>),
+    Project(Arc<Project>),
     /// Another version to show in the left part of the picture, up to this share of its width.
     Beside(Option<Box<Project>>, f32),
     Show(i64),
@@ -55,7 +54,7 @@ type Mixed = Arc<Vec<f32>>;
 pub struct Player {
     orders: Sender<Order>,
     board: Arc<Board>,
-    project: Option<Project>,
+    project: Option<Arc<Project>>,
     /// What the current sound depends on, and when it last changed.
     key: String,
     changed: Instant,
@@ -107,8 +106,9 @@ impl Player {
             self.key = key;
             self.changed = Instant::now();
         }
-        self.project = Some(p.clone());
-        let _ = self.orders.send(Order::Project(Box::new(p.clone())));
+        let timeline = Arc::new(p.active_timeline());
+        self.project = Some(timeline.clone());
+        let _ = self.orders.send(Order::Project(timeline));
         if !self.playing() {
             self.show(frame);
         }
@@ -195,7 +195,7 @@ impl Player {
                 let (send, receive) = channel();
                 let (p, key, ctx) = (p.clone(), self.key.clone(), self.ctx.clone());
                 std::thread::spawn(move || {
-                    let r = audio::mix(&p).map(|m| m.samples).map_err(|e| format!("{e:#}"));
+                    let r = audio::playback_samples(&p).map_err(|e| format!("{e:#}"));
                     let _ = send.send((key, r));
                     ctx.request_repaint();
                 });
@@ -275,7 +275,7 @@ fn ahead(p: &Project) -> i64 {
 
 fn paint(inbox: Receiver<Order>, board: Arc<Board>, ctx: egui::Context) {
     let mut renderer: Option<Renderer> = None;
-    let mut project: Option<Project> = None;
+    let mut project: Option<Arc<Project>> = None;
     let mut beside: (Option<Box<Project>>, f32) = (None, 0.0);
     let mut second: Option<Renderer> = None;
     let mut clock: Option<Arc<Clock>> = None;
@@ -307,7 +307,7 @@ fn paint(inbox: Receiver<Order>, board: Arc<Board>, ctx: egui::Context) {
         for o in orders {
             match o {
                 Order::Project(p) => {
-                    project = Some(*p);
+                    project = Some(p);
                     changed = true;
                 }
                 Order::Beside(p, split) => {
@@ -336,6 +336,7 @@ fn paint(inbox: Receiver<Order>, board: Arc<Board>, ctx: egui::Context) {
                 last = -1;
             }
             let Some(r) = &mut renderer else { return Ok(()) };
+            let total = r.total();
             let mut put = |n: i64| -> anyhow::Result<()> {
                 let mut px = r.frame(n)?;
                 if let (Some(b), split) = (&beside.0, beside.1) {
@@ -351,16 +352,22 @@ fn paint(inbox: Receiver<Order>, board: Arc<Board>, ctx: egui::Context) {
                         }
                     }
                 }
-                *board.picture.lock().unwrap() = Some(Picture { frame: n, size: [r.w, r.h], rgb: to_rgb8(&px) });
+                // Convert once on the producer thread. The UI only uploads the finished texture.
+                let pixels = px.as_chunks::<3>().0.iter().map(|rgb| {
+                    let [r, g, b] = rgb.map(|v| ((v as u32 + 128) / 257) as u8);
+                    egui::Color32::from_rgb(r, g, b)
+                }).collect();
+                let image = egui::ColorImage::new([r.w, r.h], pixels);
+                *board.picture.lock().unwrap() = Some(Picture { frame: n, image });
                 ctx.request_repaint();
                 Ok(())
             };
             if let Some(c) = &clock {
                 let n = (c.now() * p.fps()).floor() as i64;
-                if n >= p.total_frames() {
+                if n >= total {
                     clock = None;
                     board.playing.store(false, Ordering::Relaxed);
-                    put(p.total_frames() - 1)?;
+                    put(total - 1)?;
                 } else if n != last {
                     last = n;
                     put(n)?;

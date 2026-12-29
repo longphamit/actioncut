@@ -68,10 +68,22 @@ impl Loader {
 
     /// Each job runs once. The newest request goes first: it is what the person is looking at.
     pub fn ask(&mut self, job: Job) {
-        if self.asked.insert(job.clone()) {
-            self.queue.0.lock().unwrap().push(job);
-            self.queue.1.notify_one();
+        // Never keep whole JSON edits or library snapshots in the deduplication set.
+        if matches!(job, Job::Probe(_) | Job::Thumb(..)) && !self.asked.insert(job.clone()) {
+            return;
         }
+        let mut queue = self.queue.0.lock().unwrap();
+        if matches!(job, Job::Thumb(..)) && queue.len() >= 64
+            && let Some(i) = queue.iter().position(|j| matches!(j, Job::Thumb(..)))
+        {
+            self.asked.remove(&queue.remove(i));
+        }
+        queue.push(job);
+        self.queue.1.notify_one();
+    }
+
+    pub fn forget_thumb(&mut self, file: PathBuf, time: u32) {
+        self.asked.remove(&Job::Thumb(file, time));
     }
 
     pub fn ask_again(&mut self, job: Job) {
@@ -85,7 +97,9 @@ fn work(queue: Queue, send: Sender<Done>, ctx: egui::Context) {
         let job = {
             let mut q = queue.0.lock().unwrap();
             loop {
-                match q.pop() {
+                // Scrubbing should not starve a request to load or save an edit.
+                let next = q.iter().rposition(|j| !matches!(j, Job::Thumb(..)));
+                match next.map(|i| q.remove(i)).or_else(|| q.pop()) {
                     Some(j) => break j,
                     None => q = queue.1.wait(q).unwrap(),
                 }

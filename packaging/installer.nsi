@@ -1,4 +1,4 @@
-; Windows installer, for the current user only (no administrator rights).
+﻿; Windows installer, for the current user only (no administrator rights).
 ; makensis -DBIN=<folder with actioncut.exe, actioncut-mcp.exe, actioncut-app.exe, ffmpeg.exe, ffprobe.exe, NOTICE, README.md, FFMPEG.txt> -DOUT=<setup.exe> installer.nsi
 Unicode true
 !include "MUI2.nsh"
@@ -10,10 +10,10 @@ OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\Programs\ActionCut"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-VIProductVersion "0.3.10.0"
+VIProductVersion "0.3.11.0"
 VIAddVersionKey "ProductName" "ActionCut"
 VIAddVersionKey "FileDescription" "ActionCut Setup"
-VIAddVersionKey "FileVersion" "0.3.10"
+VIAddVersionKey "FileVersion" "0.3.11"
 VIAddVersionKey "LegalCopyright" "ActionCut"
 
 !define MUI_ICON "icon.ico"
@@ -45,13 +45,13 @@ Section "ActionCut và FFmpeg" Main
   File /nonfatal /r "${BIN}\kho"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   CreateDirectory "$SMPROGRAMS\ActionCut"
-  CreateShortcut "$SMPROGRAMS\ActionCut\ActionCut.lnk" "$INSTDIR\actioncut-app.exe"
+  CreateShortcut "$SMPROGRAMS\ActionCut\ActionCut.lnk" "$INSTDIR\actioncut-app.exe" "" "$INSTDIR\actioncut-app.exe" 0
   CreateShortcut "$SMPROGRAMS\ActionCut\Kiểm tra ActionCut.lnk" "$INSTDIR\actioncut.exe" "selftest --pause"
   CreateShortcut "$SMPROGRAMS\ActionCut\Kết nối với Claude.lnk" "$INSTDIR\actioncut.exe" "connect --pause"
   CreateShortcut "$SMPROGRAMS\ActionCut\Gỡ cài đặt ActionCut.lnk" "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "ActionCut"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\actioncut-app.exe"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.10"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.11"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1
@@ -59,7 +59,7 @@ Section "ActionCut và FFmpeg" Main
 SectionEnd
 
 Section "Biểu tượng trên màn hình Desktop" Desktop
-  CreateShortcut "$DESKTOP\ActionCut.lnk" "$INSTDIR\actioncut-app.exe"
+  CreateShortcut "$DESKTOP\ActionCut.lnk" "$INSTDIR\actioncut-app.exe" "" "$INSTDIR\actioncut-app.exe" 0
 SectionEnd
 
 Section "Kết nối với Claude" Connect
