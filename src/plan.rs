@@ -314,21 +314,21 @@ pub fn read(text: &str, name: &str, open: Open) -> Result<Project> {
     }
     let items = |key: &str| lists.get(key).and_then(|v| v.as_array()).cloned().unwrap_or_default();
 
-    let start = Project::new(name, 1920, 1080, (30, 1));
+    let start = Project::new(name, 1920, 1080, (crate::model::DEFAULT_FPS, 1));
     let mut head = json!(start);
     for key in LISTS {
         head.as_object_mut().unwrap().remove(key);
     }
-    head["fps"] = json!(30.0);
+    head["fps"] = json!(start.fps());
     let quiet = top.get("target_lufs").is_some_and(|v| v.is_null());
     let has = |key: &str| top.get(key).is_some_and(|v| !v.is_null());
     let (sized, half_sized) = (has("width") && has("height"), has("width") != has("height"));
-    let (rated, counted) = (has("fps"), has("fps_num") && has("fps_den"));
+    let rated = has("fps");
     r.fill("project", &mut head, &Value::Object(top));
     if half_sized {
         r.wrong("project", "cần ghi cả width và height, hoặc bỏ cả hai");
     }
-    let fps = head["fps"].as_f64().unwrap_or(30.0);
+    let fps = head["fps"].as_f64().unwrap_or(start.fps());
     for key in LISTS {
         head[key] = json!([]);
     }
@@ -357,10 +357,6 @@ pub fn read(text: &str, name: &str, open: Open) -> Result<Project> {
     if let Some(info) = first.filter(|i| i.width >= 2 && i.height >= 2) {
         if !sized {
             (p.width, p.height) = (info.width, info.height);
-        }
-        // Above 60 is footage for slow motion, not a rate for the finished video.
-        if !rated && !counted && info.fps <= 60.5 {
-            (p.fps_num, p.fps_den) = frame_rate(info.fps).or_else(|_| frame_rate(info.fps.round())).unwrap_or((30, 1));
         }
     }
     (p.width, p.height) = (p.width & !1, p.height & !1);

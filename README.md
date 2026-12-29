@@ -95,7 +95,9 @@ Mở ActionCut từ Desktop hoặc menu Start để vào trang danh sách dự �
 - Kéo hai mép để cắt, kéo thân để đổi chỗ. Ctrl + lăn chuột để phóng to timeline.
 - Khi chưa chọn mục nào, bảng bên phải chỉnh clip tại vị trí phát; chọn bộ lọc Điện ảnh, Nắng ấm, Tông lạnh, Hoài cổ, Rực rỡ hoặc Đen trắng và điều chỉnh cường độ. LUT và các thanh chỉnh tay vẫn được giữ. Footage D-Log M cần LUT chuyển phù hợp trước khi áp bộ lọc.
 - Khi xuất bản đầy đủ, chọn kích thước project hoặc 720p, 1080p, 1440p, 4K; tỷ lệ ngang/dọc được giữ nguyên. 1080p và H.264 là lựa chọn phổ biến cho YouTube. Phóng lớn video gốc độ phân giải thấp không tự tạo thêm chi tiết.
-- Tab "Hoạt động của agent" cạnh Thư viện ghi từng việc agent làm. Bấm vào một dòng để xem trước và sau; "Hoàn tác bước này" bỏ bước mới nhất.
+- Dự án mới mặc định 50 khung hình/giây, kể cả khi tạo qua MCP hoặc nhập bản chỉnh sửa không ghi `fps`. Bạn có thể chọn tốc độ khác khi tạo dự án.
+- Mỗi dự án có thư viện riêng. Dự án mới bắt đầu với thư viện trống.
+- Tab "Hoạt động của agent" cạnh Thư viện ghi từng việc agent làm trong dự án đang mở. Bấm vào một dòng để xem trước và sau; "Hoàn tác bước này" bỏ bước mới nhất.
 - "So với gốc" đặt hình chưa chỉnh cạnh bản hiện tại, kéo vạch giữa để so. "Cân trắng" có hai cách: Tự động, hoặc Chọn điểm trắng rồi bấm vào một chỗ đáng lẽ phải trắng hay xám trên hình.
 - Phím: Space phát/dừng, S tách, Delete xoá, Ctrl+Z hoàn tác, Ctrl+Y làm lại, mũi tên trái/phải đi từng khung hình.
 - Video xuất ra nằm trong `Videos/ActionCut/<project>/exports`.

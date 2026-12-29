@@ -101,7 +101,9 @@ người --> app/, edit.rs -------------------------------------+
 - Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
 
-## Trạng thái (29/12/2026, bản 0.3.8)
+## Trạng thái (29/12/2026, bản 0.3.9)
+
+Bản 0.3.9: sửa hình khựng ở chỗ nối đoạn khi xem thử. Trước đây ffprobe, bảng màu và FFmpeg của đoạn kế chỉ mở khi vạch phát tới nơi; giờ `Renderer::look_ahead` mở sẵn ở luồng khác trước 3 giây, tối đa 2 đoạn. Đo bằng chương trình tạm trên máy người dùng với project 5 đoạn 1080p50: mỗi chỗ cắt trước khựng 250 đến 640 ms, sau thì không còn khung nào trên 90 ms ở chỗ cắt. Phát vẫn bỏ bớt khung (khoảng 1190/1400 khung ở 50 fps) vì máy vẽ không kịp. Bản xuất dựng từng khung theo thứ tự nên theo code không bị khựng kiểu này, chưa xem trên file xuất. Thư viện tách theo dự án (`Shelf` trong `window.json`), dự án mới thì trống, thư mục Video không còn tự hiện mà chỉ dùng để tìm file theo tên trong bản chỉnh sửa. Tab Hoạt động của agent chỉ hiện việc ghi rõ tên dự án đang mở; việc xem file không kèm tên dự án thì không hiện. Chưa chạy `cargo test`, chưa mở cửa sổ.
 
 Bản 0.3.8: chọn nhiều mục trên timeline (`App::group`, `edit::carry` chỉ chép thông số vừa đổi sang các đoạn khác); đặt lại theo bản đã nhập (`Plan::origin`, `plan::reset`, MCP `reset_plan`; bản nhập trước 0.3.8 thì tìm trong lịch sử undo); bộ lọc gom vào một bảng ở `src/looks.rs`, bảng thông số tự có trong mẫu cho AI; hộp thoại đóng bằng dấu X ở góc trên. Theo ý chủ dự án chưa chạy test nào, chưa mở cửa sổ, chưa nhìn các bộ lọc mới trên footage.
 

@@ -15,6 +15,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 /// Kills the child if the owner goes away early.
@@ -94,8 +95,33 @@ struct Source {
     zoom_max: f64,
     grade: Option<Arc<Grade>>,
     decoder: Option<Decoder>,
+    /// Graded opening frames, indexed relative to the cut. Preview only.
+    opening: Vec<Option<Vec<u16>>>,
     /// For a still with see-through parts: its colors, and how solid each spot is.
     cutout: Option<(Vec<u16>, Vec<u16>)>,
+}
+
+impl Source {
+    /// Without its decoder, which starts at the first picture that is wanted.
+    fn open(c: &Clip, rw: usize, rh: usize, proxies: bool) -> Result<Self> {
+        let info = media::probe(&c.file)?;
+        if !info.has_video {
+            bail!("{} has no picture", c.file.display());
+        }
+        let file = if proxies { info.proxy.clone() } else { None }.unwrap_or_else(|| c.file.clone());
+        let (sx, sy) = (rw as f64 / info.width as f64, rh as f64 / info.height as f64);
+        let base = if c.fit == Fit::Fill { sx.max(sy) } else { sx.min(sy) };
+        let zoom_max = c.zoom.max(c.zoom_end);
+        let (dw, dh) = (even(info.width as f64 * base * zoom_max), even(info.height as f64 * base * zoom_max));
+        let grade = Grade::new(c)?.map(Arc::new);
+        Ok(Source { clip: c.clone(), room: (rw, rh), info, file, dw, dh, zoom_max, grade, decoder: None, opening: vec![], cutout: None })
+    }
+}
+
+/// Where an overlay goes, in pixels: x, y, width, height.
+fn area([x, y, rw, rh]: [f64; 4], w: usize, h: usize) -> (usize, usize, usize, usize) {
+    let (x, y) = ((x * w as f64).round() as usize, (y * h as f64).round() as usize);
+    (x, y, even(rw * w as f64).min(w - x.min(w)), even(rh * h as f64).min(h - y.min(h)))
 }
 
 /// A still with see-through parts, scaled. Both results have three values for each pixel.
@@ -134,7 +160,15 @@ pub struct Renderer {
     max_side: Option<u32>,
     proxies: bool,
     sources: HashMap<u32, Source>,
+    /// Clips that are about to start, being opened on other threads.
+    warm: HashMap<u32, Warm>,
     text: Vec<Cached>,
+}
+
+struct Warm {
+    clip: Clip,
+    room: (usize, usize),
+    ready: Receiver<Result<Source>>,
 }
 
 fn even(v: f64) -> usize {
@@ -183,7 +217,7 @@ impl Renderer {
             let layer = setter.draw(&style, w as u32, h as u32);
             text.push(Cached { from: p.frames(c.start), to: p.frames(c.end), fade: 0, layer });
         }
-        Ok(Renderer { p, w, h, layout, total, max_side, proxies, sources: HashMap::new(), text })
+        Ok(Renderer { p, w, h, layout, total, max_side, proxies, sources: HashMap::new(), warm: HashMap::new(), text })
     }
 
     /// Takes over a changed project. Files that are still read the same way stay open, so dragging a
@@ -202,6 +236,7 @@ impl Renderer {
                 if (&old.lut, old.color, old.look, old.look_strength, &old.curves) != (&new.lut, new.color, new.look, new.look_strength, &new.curves) {
                     s.grade = Grade::new(new)?.map(Arc::new);
                 }
+                s.opening.clear();
                 s.clip = (*new).clone();
                 next.sources.insert(id, s);
             }
@@ -222,24 +257,70 @@ impl Renderer {
         if self.sources.get(&c.id).is_some_and(|s| s.room == (rw, rh)) {
             return Ok(());
         }
-        let info = media::probe(&c.file)?;
-        if !info.has_video {
-            bail!("{} has no picture", c.file.display());
-        }
-        let file = if self.proxies { info.proxy.clone() } else { None }.unwrap_or_else(|| c.file.clone());
-        let (sx, sy) = (rw as f64 / info.width as f64, rh as f64 / info.height as f64);
-        let base = if c.fit == Fit::Fill { sx.max(sy) } else { sx.min(sy) };
-        let zoom_max = c.zoom.max(c.zoom_end);
-        let (dw, dh) = (even(info.width as f64 * base * zoom_max), even(info.height as f64 * base * zoom_max));
-        let grade = Grade::new(c)?.map(Arc::new);
-        self.sources.insert(c.id, Source { clip: c.clone(), room: (rw, rh), info, file, dw, dh, zoom_max, grade, decoder: None, cutout: None });
+        // Waiting for one that is being opened is still quicker than starting again.
+        let warm = self.warm.remove(&c.id).filter(|w| w.room == (rw, rh) && w.clip == *c);
+        let s = match warm.and_then(|w| w.ready.recv().ok()) {
+            Some(Ok(s)) => s,
+            _ => Source::open(c, rw, rh, self.proxies)?,
+        };
+        self.sources.insert(c.id, s);
         Ok(())
+    }
+
+    /// Gets the clips that start within `ahead` frames after `n` ready: starting a decoder takes long enough
+    /// to be seen as a jerk at the cut.
+    pub fn look_ahead(&mut self, n: i64, ahead: i64) {
+        // Each one is a program that holds pictures in memory.
+        const MOST: usize = 2;
+        let mut soon: Vec<(i64, &Clip, usize, usize)> = self.layout.iter().map(|l| (l.start, &self.p.clips[l.index], self.w, self.h)).collect();
+        soon.extend(self.p.overlays.iter().map(|o| {
+            let (_, _, w, h) = area(o.rect, self.w, self.h);
+            (self.p.frames(o.at), &o.clip, w, h)
+        }));
+        soon.retain(|(at, _, w, h)| *at > n && *at <= n + ahead && *w > 0 && *h > 0);
+        soon.sort_by_key(|s| s.0);
+        soon.truncate(MOST);
+        self.warm.retain(|id, _| soon.iter().any(|s| s.1.id == *id));
+        for (_, c, w, h) in soon {
+            if self.sources.contains_key(&c.id) || self.warm.contains_key(&c.id) {
+                continue;
+            }
+            let (send, ready) = channel();
+            self.warm.insert(c.id, Warm { clip: c.clone(), room: (w, h), ready });
+            // The decoder only needs the time base, even for projects with many alternative edits.
+            let p = Project::new("", self.p.width, self.p.height, (self.p.fps_num, self.p.fps_den));
+            let (c, proxies) = (c.clone(), self.proxies);
+            std::thread::spawn(move || {
+                let open = || -> Result<Source> {
+                    let mut s = Source::open(&c, w, h, proxies)?;
+                    if s.info.alpha {
+                        s.cutout = Some(cutout(&s.info, s.dw, s.dh)?);
+                    } else {
+                        let d = Decoder::open(&p, &c, &s.info, &s.file, s.dw, s.dh, 0)?;
+                        s.decoder = Some(d);
+                        let len = p.clip_len(&c);
+                        // Cover the cut even when playback skips the first frame to follow audio.
+                        for i in 0..len.min(if s.info.still { 1 } else { 4 }) {
+                            s.decoder.as_mut().unwrap().seek(i)?;
+                            let (rgb, _) = Self::grade_picture(&s, &c, i, len)?;
+                            s.opening.push(Some(rgb));
+                        }
+                    }
+                    Ok(s)
+                };
+                let _ = send.send(open());
+            });
+        }
     }
 
     /// One graded clip picture, `rw` x `rh`, and how solid each spot is when parts are see-through.
     fn picture(&mut self, c: &Clip, index: i64, len: i64, rw: usize, rh: usize) -> Result<(Vec<u16>, Option<Vec<u16>>)> {
         self.prepare(c, rw, rh)?;
         let s = self.sources.get_mut(&c.id).unwrap();
+        if let Some(rgb) = s.opening.get_mut(index as usize).and_then(Option::take) {
+            return Ok((rgb, None));
+        }
+        s.opening.clear();
         if s.info.alpha && s.cutout.is_none() {
             s.cutout = Some(cutout(&s.info, s.dw, s.dh)?);
         }
@@ -250,6 +331,11 @@ impl Renderer {
         if let Some(d) = s.decoder.as_mut() {
             d.seek(index)?;
         }
+        Self::grade_picture(s, c, index, len)
+    }
+
+    fn grade_picture(s: &Source, c: &Clip, index: i64, len: i64) -> Result<(Vec<u16>, Option<Vec<u16>>)> {
+        let (rw, rh) = s.room;
         let src = match (&s.cutout, &s.decoder) {
             (Some((color, _)), _) => color,
             (None, Some(d)) => &d.frame,
@@ -291,7 +377,11 @@ impl Renderer {
             .filter(|(_, at, len)| n >= *at && n < at + len)
             .collect();
         let keep: Vec<u32> = active.iter().map(|l| self.p.clips[l.index].id).chain(overlays.iter().map(|o| o.0.clip.id)).collect();
-        self.sources.retain(|id, _| keep.contains(id));
+        let done: Vec<Source> = self.sources.extract_if(|id, _| !keep.contains(id)).map(|(_, s)| s).collect();
+        if !done.is_empty() {
+            // Ending a decoder takes a moment too.
+            std::thread::spawn(move || drop(done));
+        }
 
         let mut out: Option<Vec<u16>> = None;
         for l in active {
@@ -311,9 +401,7 @@ impl Renderer {
         let mut out = out.unwrap_or_else(|| vec![0; w * h * 3]);
 
         for (o, at, len) in overlays {
-            let [x, y, rw, rh] = o.rect;
-            let (x, y) = ((x * w as f64).round() as usize, (y * h as f64).round() as usize);
-            let (rw, rh) = (even(rw * w as f64).min(w - x.min(w)), even(rh * h as f64).min(h - y.min(h)));
+            let (x, y, rw, rh) = area(o.rect, w, h);
             if rw == 0 || rh == 0 {
                 continue;
             }

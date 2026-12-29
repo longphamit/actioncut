@@ -6,7 +6,7 @@ use crate::render::{Renderer, to_rgb8};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use eframe::egui;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -268,6 +268,11 @@ fn stream<T: cpal::SizedSample + cpal::FromSample<f32>>(
     Ok(device.build_output_stream(config, fill, broken, None)?)
 }
 
+/// How early the next clips are opened: a slow computer needs a second or more for one.
+fn ahead(p: &Project) -> i64 {
+    p.frames(3.0)
+}
+
 fn paint(inbox: Receiver<Order>, board: Arc<Board>, ctx: egui::Context) {
     let mut renderer: Option<Renderer> = None;
     let mut project: Option<Project> = None;
@@ -275,13 +280,25 @@ fn paint(inbox: Receiver<Order>, board: Arc<Board>, ctx: egui::Context) {
     let mut second: Option<Renderer> = None;
     let mut clock: Option<Arc<Clock>> = None;
     let mut last = -1;
+    // The frame shown while nothing plays, until what follows it has been made ready.
+    let mut resting: Option<i64> = None;
     loop {
         let mut show = None;
         let mut orders: Vec<Order> = inbox.try_iter().collect();
         if orders.is_empty() && clock.is_none() {
-            match inbox.recv() {
+            let next = match resting {
+                Some(_) => inbox.recv_timeout(Duration::from_millis(400)),
+                None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match next {
                 Ok(o) => orders.push(o),
-                Err(_) => return, // the window is closed
+                Err(RecvTimeoutError::Disconnected) => return, // the window is closed
+                Err(RecvTimeoutError::Timeout) => {
+                    if let (Some(n), Some(r), Some(p)) = (resting.take(), &mut renderer, &project) {
+                        r.look_ahead(n, ahead(p));
+                    }
+                    continue;
+                }
             }
             orders.extend(inbox.try_iter());
         }
@@ -347,11 +364,16 @@ fn paint(inbox: Receiver<Order>, board: Arc<Board>, ctx: egui::Context) {
                 } else if n != last {
                     last = n;
                     put(n)?;
+                    r.look_ahead(n, ahead(p));
+                    if let Some(s) = second.as_mut().filter(|_| beside.0.is_some()) {
+                        s.look_ahead(n, ahead(p));
+                    }
                 } else {
                     std::thread::sleep(Duration::from_millis(3));
                 }
             } else if let Some(n) = show {
                 put(n)?;
+                resting = Some(n);
             }
             Ok(())
         })();

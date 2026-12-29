@@ -71,7 +71,7 @@ Mẫu chỉ để xem cách viết. Mọi con số, số clip, chữ, nhạc và
 
 ## Các mục
 
-**Ngoài cùng:** `name`, `clips` (bắt buộc), `overlays`, `titles`, `music`, `subtitles`; `width` và `height` (ghi cả hai, bỏ trống thì theo video đầu tiên; dọc là 1080 và 1920); `fps` (24, 25, 30, 50, 60, 23.976, 29.97, 59.94; bỏ trống thì theo video đầu tiên); `target_lufs` (độ to của tiếng, mặc định -14, `null` là giữ nguyên).
+**Ngoài cùng:** `name`, `clips` (bắt buộc), `overlays`, `titles`, `music`, `subtitles`; `width` và `height` (ghi cả hai, bỏ trống thì theo video đầu tiên; dọc là 1080 và 1920); `fps` (24, 25, 30, 50, 60, 23.976, 29.97, 59.94; mặc định 50); `target_lufs` (độ to của tiếng, mặc định -14, `null` là giữ nguyên).
 
 **Clip:**
 

@@ -17,8 +17,8 @@ pub struct Watching {
     open: bool,
     /// The stickers and music that come with ActionCut are shown instead.
     stock: bool,
-    /// The newest call the person has had in view.
-    seen: String,
+    /// Reading one project's tab must not clear another project's badge.
+    seen: std::collections::HashMap<String, String>,
     /// The mark of the saved project, with the revision and name it was worked out for.
     mark: Option<(String, Project, u64)>,
 }
@@ -31,14 +31,20 @@ impl Watching {
         let first = self.looked.is_none();
         self.looked = Some(Instant::now());
         self.log.poll(projects);
-        if first || self.open {
+        if first {
             // What happened before the window opened is not news.
-            self.seen = self.log.entries.last().map(|e| e.call.clone()).unwrap_or_default();
+            for e in &self.log.entries {
+                if let Some(name) = &e.project {
+                    self.seen.insert(name.clone(), e.call.clone());
+                }
+            }
         }
     }
 
-    fn unseen(&self) -> usize {
-        self.log.entries.iter().rev().take_while(|e| e.call != self.seen).count()
+    fn unseen(&self, project: &str) -> usize {
+        let seen = self.seen.get(project);
+        self.log.entries.iter().rev().filter(|e| e.project.as_deref() == Some(project))
+            .take_while(|e| Some(&e.call) != seen).count()
     }
 
     /// Who made the newest edit, if it was an agent and just now.
@@ -217,8 +223,8 @@ impl App {
             if !crate::stock::all().stickers.is_empty() || !crate::stock::all().music.is_empty() {
                 ui.selectable_value(&mut open, (false, true), "🎁 Kho nhãn dán, nhạc");
             }
-            let busy = self.watching.log.entries.last().is_some_and(|e| !e.done && now() - e.time < 600.0);
-            let title = match (busy, self.watching.unseen()) {
+            let busy = self.watching.log.entries.iter().rev().any(|e| e.project.as_ref() == Some(&self.p.name) && !e.done && now() - e.time < 600.0);
+            let title = match (busy, self.watching.unseen(&self.p.name)) {
                 (true, _) => "Hoạt động của agent ●".to_string(),
                 (false, 0) => "Hoạt động của agent".into(),
                 (false, n) => format!("Hoạt động của agent ({n})"),
@@ -239,10 +245,13 @@ impl App {
 
     fn activity(&mut self, ui: &mut egui::Ui) {
         let mark = self.watching.mark(&self.saved);
-        let mine = |e: &&Entry| e.project.as_ref().is_none_or(|n| *n == self.p.name);
+        let mine = |e: &&Entry| e.project.as_ref() == Some(&self.p.name);
         let list: Vec<Entry> = self.watching.log.entries.iter().rev().filter(mine).take(100).cloned().collect();
+        if let Some(e) = list.first() {
+            self.watching.seen.insert(self.p.name.clone(), e.call.clone());
+        }
         if list.is_empty() {
-            ui.weak("Khi Claude hay ChatGPT xem hoặc chỉnh project này, từng việc sẽ hiện ở đây.");
+            ui.weak("Khi Claude hay ChatGPT xem hoặc chỉnh project này, từng việc sẽ hiện ở đây. Việc của dự án khác nằm trong dự án đó.");
             return;
         }
         // Only the step that led to the version now shown can be taken back without losing later ones.

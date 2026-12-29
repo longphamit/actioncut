@@ -10,10 +10,10 @@ OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\Programs\ActionCut"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-VIProductVersion "0.3.8.0"
+VIProductVersion "0.3.10.0"
 VIAddVersionKey "ProductName" "ActionCut"
 VIAddVersionKey "FileDescription" "ActionCut Setup"
-VIAddVersionKey "FileVersion" "0.3.8"
+VIAddVersionKey "FileVersion" "0.3.10"
 VIAddVersionKey "LegalCopyright" "ActionCut"
 
 !define MUI_ICON "icon.ico"
@@ -51,7 +51,7 @@ Section "ActionCut và FFmpeg" Main
   CreateShortcut "$SMPROGRAMS\ActionCut\Gỡ cài đặt ActionCut.lnk" "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "ActionCut"
   WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\actioncut-app.exe"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.8"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.10"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1

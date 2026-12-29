@@ -22,7 +22,7 @@ use loader::{Done, Job, Loader, Rewrite};
 use picture::{Ask, Compare, fine_panel};
 use player::Player;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,11 +43,20 @@ struct Raw {
 }
 
 #[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
 struct Memory {
-    folders: Vec<PathBuf>,
     project: Option<String>,
-    /// Files the person took off the library list.
-    #[serde(default)]
+    /// By project name, which is never used twice.
+    libraries: BTreeMap<String, Shelf>,
+}
+
+/// The library of one project.
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
+struct Shelf {
+    files: Vec<PathBuf>,
+    folders: Vec<PathBuf>,
+    /// Files the person took off the list.
     hidden: Vec<PathBuf>,
 }
 
@@ -90,9 +99,14 @@ pub struct App {
     scroll: f32,
     fit_timeline: bool,
 
+    /// The library of the open project. On the start page: what was dropped there, for the next new project.
     folders: Vec<PathBuf>,
     hidden: Vec<PathBuf>,
     files: Vec<PathBuf>,
+    shelves: BTreeMap<String, Shelf>,
+    /// The usual place for videos and what is in it. Only for finding a file that a plan names; never listed.
+    videos: PathBuf,
+    around: Vec<PathBuf>,
     infos: HashMap<PathBuf, MediaInfo>,
     broken: HashMap<PathBuf, String>,
     pending_size: Option<(String, PathBuf)>,
@@ -142,10 +156,7 @@ impl App {
         style(&cc.egui_ctx);
         let memory: Memory =
             memory_file().and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        let mut folders = vec![videos];
-        folders.extend(memory.folders);
-        folders.dedup();
-        let empty = Project::new("", 1920, 1080, (30, 1));
+        let empty = Project::new("", 1920, 1080, (crate::model::DEFAULT_FPS, 1));
         let mut app = App {
             store: Store { dir: projects },
             p: empty.clone(),
@@ -161,9 +172,12 @@ impl App {
             scale: 60.0,
             scroll: 0.0,
             fit_timeline: true,
-            folders,
-            hidden: memory.hidden,
+            folders: vec![],
+            hidden: vec![],
             files: vec![],
+            shelves: memory.libraries,
+            videos: videos.clone(),
+            around: vec![],
             infos: HashMap::new(),
             broken: HashMap::new(),
             pending_size: None,
@@ -185,7 +199,7 @@ impl App {
             dialog: Dialog::None,
             new_name: String::new(),
             new_shape: 0,
-            new_fps: 30,
+            new_fps: crate::model::DEFAULT_FPS,
             delete_project: None,
             importing: false,
             comparing_plans: false,
@@ -200,17 +214,19 @@ impl App {
             ready: ready.clone().map(|f| (f, 0)),
             ready_file: ready,
         };
-        for f in app.folders.clone() {
-            app.loader.ask(Job::Scan(f));
-        }
+        app.loader.ask(Job::Scan(videos));
         if let Err(e) = crate::ff::ffmpeg_path().and(crate::ff::ffprobe_path()) {
             app.say(Err(e));
         }
         app
     }
 
-    fn remember(&self) {
-        let memory = Memory { folders: self.folders[1..].to_vec(), project: self.open.then(|| self.p.name.clone()), hidden: self.hidden.clone() };
+    fn remember(&mut self) {
+        if self.open {
+            let shelf = Shelf { files: self.files.clone(), folders: self.folders.clone(), hidden: self.hidden.clone() };
+            self.shelves.insert(self.p.name.clone(), shelf);
+        }
+        let memory = Memory { project: self.open.then(|| self.p.name.clone()), libraries: self.shelves.clone() };
         if let Some(f) = memory_file() {
             let _ = std::fs::create_dir_all(f.parent().unwrap());
             let _ = std::fs::write(f, serde_json::to_vec_pretty(&memory).unwrap());
@@ -230,6 +246,18 @@ impl App {
 
     fn stamp_now(&self) -> Option<SystemTime> {
         std::fs::metadata(self.project_file()?).ok()?.modified().ok()
+    }
+
+    /// Every file ActionCut knows of, for a plan that gives only a name. The library of the open project goes first:
+    /// a file elsewhere with the same name as one in it is left out.
+    fn known_files(&self) -> Vec<PathBuf> {
+        let mut all = self.files.clone();
+        for f in &self.around {
+            if !all.contains(f) && !self.files.iter().any(|m| m.file_name() == f.file_name()) && f.is_file() {
+                all.push(f.clone());
+            }
+        }
+        all
     }
 
     /// Lists the files this project and its plans use, wherever they are kept.
@@ -323,6 +351,18 @@ impl App {
         });
         match loaded {
             Ok(p) => {
+                self.remember();
+                let shelf = match self.shelves.get(name) {
+                    Some(s) => s.clone(),
+                    // What was dropped on the start page goes into the project made for it.
+                    None if !self.open => Shelf { files: self.files.clone(), folders: self.folders.clone(), hidden: vec![] },
+                    None => Shelf::default(),
+                };
+                (self.files, self.folders, self.hidden) = (shelf.files, shelf.folders, shelf.hidden);
+                self.files.retain(|f| f.is_file());
+                for f in &self.folders {
+                    self.loader.ask_again(Job::Scan(f.clone()));
+                }
                 self.player.stop();
                 self.show_beside(None);
                 self.picking = None;
@@ -555,6 +595,13 @@ impl App {
                     self.camera_result = Some(result);
                 }
                 Done::Files(dir, found) => {
+                    if dir == self.videos {
+                        self.around = found.clone();
+                    }
+                    // The answer may be for a project that is no longer open.
+                    if !self.folders.contains(&dir) {
+                        continue;
+                    }
                     let own = self.store.dir.clone();
                     self.files.retain(|f| !f.starts_with(&dir));
                     self.files.extend(found.into_iter().filter(|f| !f.starts_with(&own) || dir.starts_with(&own)));
@@ -641,7 +688,7 @@ impl App {
             self.save_now();
             self.importing = true;
             let into = self.open.then(|| self.p.name.clone());
-            self.loader.ask_again(Job::Plan(files, self.store.dir.clone(), into, self.files.clone()));
+            self.loader.ask_again(Job::Plan(files, self.store.dir.clone(), into, self.known_files()));
         }
     }
 
@@ -673,7 +720,7 @@ impl App {
         let (id, before, text) = (r.id, r.before.clone(), r.text.clone());
         if save {
             (r.saving, r.error) = (true, None);
-            let job = Rewrite { projects: self.store.dir.clone(), project: self.p.name.clone(), id, before, text, library: self.files.clone() };
+            let job = Rewrite { projects: self.store.dir.clone(), project: self.p.name.clone(), id, before, text, library: self.known_files() };
             self.loader.ask_again(Job::Rewrite(Box::new(job)));
         } else if again {
             let text = self.plan_text(id);
@@ -839,10 +886,12 @@ impl App {
         let mut text = String::from(crate::plan::GUIDE);
         text += &crate::looks::guide();
         text += "\n## Video, ảnh và nhạc trong thư viện\n\n";
-        if self.files.is_empty() {
+        // The start page has no library of its own.
+        let files = if self.open { self.files.clone() } else { self.known_files() };
+        if files.is_empty() {
             text += "Thư viện đang trống. Hãy hỏi người dùng đường dẫn hoặc tên file video.\n";
         }
-        for f in self.files.iter().take(200) {
+        for f in files.iter().take(200) {
             text += &format!("- {}", f.display());
             match self.infos.get(f) {
                 Some(i) if i.still => text += &format!(" (ảnh, {}x{})\n", i.width, i.height),
@@ -866,13 +915,13 @@ impl App {
             self.hidden.retain(|h| !h.starts_with(&path));
             self.remember();
             self.loader.ask_again(Job::Scan(path));
+            if !self.open {
+                self.dialog = Dialog::New;
+            }
         } else if media::has_ext(&path, &["json"]) {
             self.import_plans(vec![path]);
         } else if media::is_media(&path) {
-            if self.hidden.contains(&path) {
-                self.hidden.retain(|h| *h != path);
-                self.remember();
-            }
+            self.hidden.retain(|h| *h != path);
             if self.open && self.p.auto_size && self.p.clips.is_empty() && self.pending_size.is_none()
                 && media::has_ext(&path, media::VIDEO_EXT)
             {
@@ -886,6 +935,10 @@ impl App {
             if !self.files.contains(&path) {
                 self.files.push(path);
                 self.files.sort();
+            }
+            self.remember();
+            if !self.open {
+                self.dialog = Dialog::New;
             }
         } else {
             self.say(Err(anyhow::anyhow!("{} không phải file video, ảnh hay nhạc", path.display())));
@@ -939,21 +992,48 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
+        // Reserve the right edge before laying out the variable-width project name.
+        let mut row = ui.available_rect_before_wrap();
+        row.max.x -= 6.0;
+        let compact = row.width() < 1120.0;
+        let progress = self.exporting.is_some() && !compact;
+        let mut actions = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        if actions.add_enabled(!self.p.clips.is_empty(), theme::main_button("📤 Xuất video")).clicked() {
+            self.dialog = Dialog::Export;
+        }
+        if let Some(e) = &self.exporting {
+            let part = e.done.load(Ordering::Relaxed) as f32 / e.total.max(1) as f32;
+            if progress {
+                actions.add(egui::ProgressBar::new(part).desired_width(120.0).show_percentage());
+            } else {
+                actions.label(format!("{:.0}%", part * 100.0));
+            }
+        }
+        ui.set_max_width(actions.available_width());
+        if compact {
+            ui.spacing_mut().button_padding.x = 5.0;
+            ui.spacing_mut().item_spacing.x = 4.0;
+        }
         ui.horizontal_centered(|ui| {
             if ui.button("🏠 Trang chủ").clicked() {
                 self.save_now();
                 self.player.stop();
+                self.remember();
                 self.open = false;
                 self.pending_size = None;
+                (self.files, self.folders, self.hidden) = (vec![], vec![], vec![]);
                 self.remember();
             }
             let mut pick = None;
-            egui::ComboBox::from_id_salt("project").width(220.0).selected_text(if self.open { self.p.name.as_str() } else { "Chưa có project" }).show_ui(ui, |ui| {
-                for n in self.store.list() {
-                    if ui.selectable_label(self.open && n == self.p.name, &n).clicked() {
-                        pick = Some(n);
+            let width = (ui.available_width() - if compact { 510.0 } else { 590.0 }).clamp(80.0, 220.0);
+            ui.allocate_ui(vec2(width, ui.available_height()), |ui| {
+                egui::ComboBox::from_id_salt("project").width(width).truncate().selected_text(&self.p.name).show_ui(ui, |ui| {
+                    for n in self.store.list() {
+                        if ui.selectable_label(self.open && n == self.p.name, &n).clicked() {
+                            pick = Some(n);
+                        }
                     }
-                }
+                }).response.on_hover_text(&self.p.name);
             });
             if let Some(n) = pick {
                 self.open_project(&n);
@@ -979,16 +1059,6 @@ impl App {
             if ui.add_enabled(self.open, egui::Button::new("🗛 Thêm chữ")).clicked() {
                 self.add_title();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let b = theme::main_button("📤 Xuất video");
-                if ui.add_enabled(!self.p.clips.is_empty(), b).clicked() {
-                    self.dialog = Dialog::Export;
-                }
-                if let Some(e) = &self.exporting {
-                    let part = e.done.load(Ordering::Relaxed) as f32 / e.total.max(1) as f32;
-                    ui.add(egui::ProgressBar::new(part).desired_width(120.0).show_percentage());
-                }
-            });
         });
     }
 
@@ -1211,6 +1281,9 @@ impl App {
     }
 
     fn inspector(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().slider_width = (ui.available_width() - 185.0).clamp(82.0, 130.0);
+        ui.spacing_mut().button_padding.x = 5.0;
+        ui.spacing_mut().item_spacing.x = 5.0;
         ui.add_space(6.0);
         let mut changed = vec![];
         let mut ask = None;
@@ -1451,6 +1524,13 @@ impl App {
                     }
                 });
                 if close || m.should_close() {
+                    self.new_fps = crate::model::DEFAULT_FPS;
+                    // Discard a cancelled drop on the home page before another project opens.
+                    if !self.open {
+                        self.files.clear();
+                        self.folders.clear();
+                        self.hidden.clear();
+                    }
                     self.dialog = Dialog::None;
                 }
             }
@@ -1544,7 +1624,7 @@ impl App {
                 ui.horizontal(|ui| {
                     if ui.button("Xoá dự án").clicked() {
                         match self.store.remove(&name) {
-                            Ok(()) => { self.say(Ok(format!("Đã xoá dự án {name}"))); close = true; }
+                            Ok(()) => { self.shelves.remove(&name); self.remember(); self.say(Ok(format!("Đã xoá dự án {name}"))); close = true; }
                             Err(e) => { self.say(Err(e)); close = true; }
                         }
                     }
@@ -1741,7 +1821,7 @@ fn color_panel(ui: &mut egui::Ui, c: &mut Clip) -> Option<Ask> {
     grid(ui, "Màu", |ui| {
         ui.label("Bộ lọc");
         let selected = looks::find(c.look).map_or("Không", |l| l.name);
-        egui::ComboBox::from_id_salt("color_look").width(205.0).height(420.0).selected_text(selected).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("color_look").width(182.0).truncate().height(420.0).selected_text(selected).show_ui(ui, |ui| {
             ui.selectable_value(&mut c.look, ColorLook::None, "Không");
             let mut group = "";
             for l in looks::LOOKS {
@@ -1963,7 +2043,7 @@ impl eframe::App for App {
         if self.open {
             egui::Panel::bottom("timeline").default_size(236.0).min_size(210.0).resizable(true).show_separator_line(false).frame(egui::Frame::NONE.outer_margin(3.0)).show(ui, |ui| self.timeline(ui));
             egui::Panel::left("library").default_size(300.0).min_size(220.0).show_separator_line(false).frame(theme::tile()).show(ui, |ui| self.side(ui));
-            egui::Panel::right("inspector").default_size(330.0).min_size(300.0).show_separator_line(false).frame(theme::tile()).show(ui, |ui| self.inspector(ui));
+            egui::Panel::right("inspector").default_size(352.0).min_size(330.0).show_separator_line(false).frame(theme::tile().inner_margin(egui::Margin { right: 18, ..egui::Margin::symmetric(10, 6) })).show(ui, |ui| self.inspector(ui));
             egui::CentralPanel::default().frame(theme::tile()).show(ui, |ui| self.monitor(ui));
         } else {
             egui::CentralPanel::default().frame(theme::tile().inner_margin(egui::Margin::symmetric(28, 8))).show(ui, |ui| self.dashboard(ui));

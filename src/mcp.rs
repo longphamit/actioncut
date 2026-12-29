@@ -196,7 +196,7 @@ struct CreateArgs {
     /// Name of the new project; also its folder name.
     project: String,
     preset: Option<Preset>,
-    /// Frames per second: 24, 25, 30, 50, 60, or 23.976, 29.97, 59.94. Use the footage's own rate, or lower. Default 30.
+    /// Frames per second: 24, 25, 30, 50, 60, or 23.976, 29.97, 59.94. Default 50.
     fps: Option<f64>,
     /// Loudness of the finished sound in LUFS. Default -14 (YouTube). 0 leaves the sound as mixed.
     target_lufs: Option<f64>,
@@ -891,7 +891,7 @@ impl Server {
                 Preset::Vertical => (1080, 1920),
                 Preset::Square => (1080, 1080),
             };
-            let mut p = Project::new(&a.project, w, h, frame_rate(a.fps.unwrap_or(30.0))?);
+            let mut p = Project::new(&a.project, w, h, frame_rate(a.fps.unwrap_or(crate::model::DEFAULT_FPS as f64))?);
             p.auto_size = matches!(preset, Preset::Auto);
             if let Some(l) = a.target_lufs {
                 if l != 0.0 && !(-36.0..=-6.0).contains(&l) {
@@ -1468,7 +1468,7 @@ impl Server {
             call: format!("{}-{}-{}", std::process::id(), activity::now() as u64, self.shared.calls.fetch_add(1, Ordering::Relaxed)),
             time: activity::now(),
             tool: r.name.to_string(),
-            project: text("project"),
+            project: if r.name == "import_plan" { text("add_to") } else { text("project") },
             file: text("file").map(PathBuf::from),
             item: id.and_then(|v| v.as_u64()).map(|v| v as u32),
             at: at.and_then(|v| v.as_f64()),
@@ -1521,6 +1521,11 @@ impl ServerHandler for Server {
         let r = Self::tool_router().call(ToolCallContext::new(self, request, context)).await;
         if shown {
             e.done = true;
+            if let ("import_plan" | "create_project", Ok(CallToolResponse::Complete(r))) = (e.tool.as_str(), &r) {
+                // The name it was given in the end; a taken one gets a number.
+                let made = r.content.iter().filter_map(|c| c.as_text()).find_map(|t| serde_json::from_str::<Value>(&t.text).ok()?["project"].as_str().map(String::from));
+                e.project = made.or(e.project);
+            }
             match &r {
                 Ok(CallToolResponse::Complete(r)) if edits(&e.tool) || r.is_error == Some(true) => self.record(&mut e, was, r),
                 Err(err) => e.error = Some(err.message.to_string()),
