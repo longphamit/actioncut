@@ -9,7 +9,18 @@ use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 pub const VIDEO_EXT: &[&str] = &["mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "lrf"];
+pub const IMAGE_EXT: &[&str] = &["jpg", "jpeg", "png", "webp", "bmp"];
 pub const AUDIO_EXT: &[&str] = &["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"];
+
+/// A still picture can stay on screen for any time up to this, seconds.
+const STILL_MAX: f64 = 3600.0;
+/// How long a still picture stays when nobody says.
+pub const STILL_LENGTH: f64 = 5.0;
+
+/// Any file the editor can use.
+pub fn is_media(path: &Path) -> bool {
+    [VIDEO_EXT, IMAGE_EXT, AUDIO_EXT].iter().any(|list| has_ext(path, list))
+}
 
 #[derive(Clone, Debug, Serialize, Default)]
 pub struct MediaInfo {
@@ -26,8 +37,20 @@ pub struct MediaInfo {
     pub matrix_known: bool,
     pub has_video: bool,
     pub has_audio: bool,
+    /// A photo or drawing: one picture, no time of its own.
+    pub still: bool,
+    /// The picture has see-through parts, as a logo may.
+    #[serde(skip)]
+    pub alpha: bool,
     /// The camera's LRF file next to the original, when it covers the same picture.
     pub proxy: Option<PathBuf>,
+}
+
+impl MediaInfo {
+    /// Where a new clip of this file ends.
+    pub fn clip_end(&self) -> f64 {
+        if self.still { STILL_LENGTH } else { self.duration }
+    }
 }
 
 pub fn has_ext(path: &Path, list: &[&str]) -> bool {
@@ -46,7 +69,13 @@ fn ratio(text: &str) -> f64 {
 
 fn probe_file(path: &Path) -> Result<MediaInfo> {
     let mut c = ff::ffprobe()?;
-    c.args(["-of", "json", "-show_streams", "-show_format"]).arg(path);
+    c.args(["-of", "json", "-show_streams", "-show_format"]);
+    let still = has_ext(path, IMAGE_EXT);
+    if still {
+        // Phones write how the photo was held into the picture itself, not the stream.
+        c.arg("-show_frames");
+    }
+    c.arg(path);
     let raw = ff::run(c, &format!("reading {}", path.display()))?;
     let json: serde_json::Value = serde_json::from_slice(&raw).context("ffprobe gave no JSON")?;
     let mut info = MediaInfo { path: path.to_path_buf(), ..Default::default() };
@@ -69,6 +98,7 @@ fn probe_file(path: &Path) -> Result<MediaInfo> {
                 info.color_transfer = s["color_transfer"].as_str().unwrap_or("unknown").into();
                 info.matrix_known = s["color_space"].as_str().is_some_and(|m| m != "unknown");
                 let pix = s["pix_fmt"].as_str().unwrap_or("");
+                info.alpha = still && ["rgba", "bgra", "argb", "abgr", "gbrap", "yuva", "ya8", "ya16", "pal8"].iter().any(|k| pix.starts_with(k));
                 info.bit_depth = if pix.contains("10") { 10 } else if pix.contains("12") { 12 } else { 8 };
                 let d = number(&s["duration"]);
                 if d > 0.0 {
@@ -81,12 +111,19 @@ fn probe_file(path: &Path) -> Result<MediaInfo> {
     if !info.has_video && !info.has_audio {
         bail!("{} has no video or audio", path.display());
     }
+    if still {
+        let turn = json["frames"][0]["side_data_list"].as_array().into_iter().flatten().find_map(|d| d["rotation"].as_f64());
+        if turn.is_some_and(|r| (r.abs() as i64) % 180 == 90) {
+            std::mem::swap(&mut info.width, &mut info.height);
+        }
+        (info.still, info.duration, info.fps) = (true, STILL_MAX, 0.0);
+    }
     Ok(info)
 }
 
 /// The LRF file DJI cameras write beside each MP4: same name, same length, small H.264 picture.
 fn find_proxy(info: &MediaInfo) -> Option<PathBuf> {
-    if !info.has_video || has_ext(&info.path, &["lrf"]) {
+    if !info.has_video || info.still || has_ext(&info.path, &["lrf"]) {
         return None;
     }
     let path = ["LRF", "lrf"].iter().map(|e| info.path.with_extension(e)).find(|p| p.is_file())?;
@@ -126,7 +163,7 @@ pub fn scan(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) -> Result<()> {
             if depth > 0 {
                 let _ = scan(&p, depth - 1, out);
             }
-        } else if (has_ext(&p, VIDEO_EXT) && !has_ext(&p, &["lrf"])) || has_ext(&p, AUDIO_EXT) {
+        } else if is_media(&p) && !has_ext(&p, &["lrf"]) {
             out.push(p);
         }
     }

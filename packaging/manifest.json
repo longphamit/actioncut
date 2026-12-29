@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "actioncut",
   "display_name": "ActionCut",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "description": "Edit action camera video on this computer: look at footage, cut, grade, add titles and music, render.",
   "author": { "name": "ActionCut" },
   "server": {

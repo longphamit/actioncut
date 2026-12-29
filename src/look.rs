@@ -47,7 +47,10 @@ fn sheet(tiles: &[(String, Vec<u16>)], w: usize, h: usize, columns: usize) -> Re
 pub fn thumbnail(info: &MediaInfo, t: f64, w: usize) -> Result<(usize, Vec<u8>)> {
     let h = ((w as f64 * info.height as f64 / info.width.max(1) as f64 / 2.0).round() as usize).max(1) * 2;
     let mut c = ff::ffmpeg()?;
-    c.args(["-ss", &format!("{t:.3}"), "-i"]).arg(info.proxy.as_deref().unwrap_or(&info.path));
+    if !info.still {
+        c.args(["-ss", &format!("{t:.3}")]);
+    }
+    c.arg("-i").arg(info.proxy.as_deref().unwrap_or(&info.path));
     c.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("scale={w}:{h}:flags=area,format=rgb24"), "-f", "rawvideo", "-"]);
     let raw = ff::run(c, "reading a picture")?;
     if raw.len() != w * h * 3 {
@@ -107,6 +110,8 @@ pub fn of_media(info: &MediaInfo, times: &[f64], view: View) -> Result<Vec<u8>> 
     if !info.has_video {
         bail!("{} has no picture", info.path.display());
     }
+    // A photo looks the same at every moment.
+    let times = if info.still { &times[..times.len().min(1)] } else { times };
     let (columns, w) = view.grid(times.len(), info.width as f64, info.height as f64);
     let [x, y, rw, rh] = view.region.unwrap_or([0.0, 0.0, 1.0, 1.0]);
     let h = ((w as f64 * info.height as f64 * rh / (info.width as f64 * rw) / 2.0).round() as usize).max(1) * 2;
@@ -115,7 +120,10 @@ pub fn of_media(info: &MediaInfo, times: &[f64], view: View) -> Result<Vec<u8>> 
     let crop = if view.region.is_some() { format!("crop=iw*{rw:.5}:ih*{rh:.5}:iw*{x:.5}:ih*{y:.5},") } else { String::new() };
     let one = |t: &f64| -> Result<(String, Vec<u16>)> {
         let mut c = ff::ffmpeg()?;
-        c.args(["-ss", &format!("{t:.3}"), "-i"]).arg(file);
+        if !info.still {
+            c.args(["-ss", &format!("{t:.3}")]);
+        }
+        c.arg("-i").arg(file);
         c.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &format!("{crop}scale={w}:{h}:flags=bicubic{matrix}:out_range=pc,format=rgb48le")]);
         c.args(["-f", "rawvideo", "-"]);
         let raw = ff::run(c, "reading a picture")?;
@@ -192,7 +200,7 @@ pub fn as_project(info: &MediaInfo) -> Result<Project> {
     }
     let fps = if info.fps > 0.0 { info.fps } else { 30.0 };
     let mut p = Project::new("source", (info.width & !1).max(2), (info.height & !1).max(2), ((fps * 1000.0).round() as u32, 1000));
-    p.clips.push(Clip::new(1, info.path.clone(), info.duration));
+    p.clips.push(Clip::new(1, info.path.clone(), info.clip_end()));
     Ok(p)
 }
 
@@ -283,6 +291,9 @@ fn hsv(r: u8, g: u8, b: u8) -> [i32; 3] {
 
 /// The cut test is PySceneDetect's ContentDetector (BSD-3-Clause, see NOTICE), written anew in Rust.
 pub fn analyze(info: &MediaInfo, from: f64, to: f64) -> Result<Analysis> {
+    if info.still {
+        bail!("{} is a still picture; look at it with view_media", info.path.display());
+    }
     const W: usize = 160;
     const H: usize = 90;
     const CUT: f32 = 27.0;
@@ -370,7 +381,7 @@ fn highlights(s: &[Second], end: f64) -> Vec<Highlight> {
 pub fn probe_times(path: &Path, from: Option<f64>, to: Option<f64>) -> Result<(MediaInfo, f64, f64)> {
     let info = media::probe(path)?;
     let from = from.unwrap_or(0.0).max(0.0);
-    let to = to.unwrap_or(info.duration).min(info.duration);
+    let to = to.unwrap_or(info.clip_end()).min(info.duration);
     if to <= from {
         bail!("the range {from:.2}s to {to:.2}s is empty; the file is {:.2}s long", info.duration);
     }

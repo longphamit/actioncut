@@ -42,13 +42,14 @@ impl Decoder {
     fn open(p: &Project, c: &Clip, info: &MediaInfo, file: &Path, w: usize, h: usize, first: i64) -> Result<Self> {
         let begin = c.start + p.seconds(first) * c.speed;
         let matrix = if info.matrix_known { "" } else { ":in_color_matrix=bt709" };
-        let filter = format!(
-            "setpts=(PTS-STARTPTS)/{:.8},fps={}/{}:start_time=0,scale={w}:{h}:flags=bicubic+accurate_rnd{matrix}:out_range=pc,format=rgb48le",
-            c.speed, p.fps_num, p.fps_den
-        );
+        let mut filter = format!("scale={w}:{h}:flags=bicubic+accurate_rnd{matrix}:out_range=pc,format=rgb48le");
         let mut cmd = ff::ffmpeg()?;
-        cmd.args(["-hwaccel", "auto", "-ss", &format!("{begin:.6}"), "-t", &format!("{:.6}", (c.end - begin).max(0.0) + 0.5), "-i"]);
-        cmd.arg(file);
+        // A still gives its one picture, and `seek` keeps the last picture for as long as the clip runs.
+        if !info.still {
+            filter = format!("setpts=(PTS-STARTPTS)/{:.8},fps={}/{}:start_time=0,{filter}", c.speed, p.fps_num, p.fps_den);
+            cmd.args(["-hwaccel", "auto", "-ss", &format!("{begin:.6}"), "-t", &format!("{:.6}", (c.end - begin).max(0.0) + 0.5)]);
+        }
+        cmd.arg("-i").arg(file);
         cmd.args(["-map", "0:v:0", "-an", "-vf", &filter, "-f", "rawvideo", "-pix_fmt", "rgb48le", "-"]);
         // Nobody reads this pipe while frames flow, and a full one would stall the decoder.
         cmd.stderr(std::process::Stdio::null());
@@ -93,6 +94,28 @@ struct Source {
     zoom_max: f64,
     grade: Option<Arc<Grade>>,
     decoder: Option<Decoder>,
+    /// For a still with see-through parts: its colors, and how solid each spot is.
+    cutout: Option<(Vec<u16>, Vec<u16>)>,
+}
+
+/// A still with see-through parts, scaled. Both results have three values for each pixel.
+fn cutout(info: &MediaInfo, w: usize, h: usize) -> Result<(Vec<u16>, Vec<u16>)> {
+    let mut c = ff::ffmpeg()?;
+    c.arg("-i").arg(&info.path);
+    // Scaled with the color weighted by how solid it is, or hidden colors would bleed into the edges.
+    let filter = format!("format=gbrap16le,premultiply=inplace=1,scale={w}:{h}:flags=bicubic+accurate_rnd,format=rgba64le");
+    c.args(["-map", "0:v:0", "-frames:v", "1", "-vf", &filter, "-f", "rawvideo", "-pix_fmt", "rgba64le", "-"]);
+    let raw = ff::run(c, &format!("reading {}", info.path.display()))?;
+    if raw.len() != w * h * 8 {
+        bail!("{} has no picture", info.path.display());
+    }
+    let raw: Vec<u16> = bytemuck::pod_collect_to_vec(&raw);
+    let (mut color, mut solid) = (Vec::with_capacity(w * h * 3), Vec::with_capacity(w * h * 3));
+    for &[r, g, b, a] in raw.as_chunks::<4>().0 {
+        color.extend([r, g, b].map(|v| if a == 0 { 0 } else { (v as u32 * 65535 / a as u32).min(65535) as u16 }));
+        solid.extend([a; 3]);
+    }
+    Ok((color, solid))
 }
 
 struct Cached {
@@ -209,21 +232,29 @@ impl Renderer {
         let zoom_max = c.zoom.max(c.zoom_end);
         let (dw, dh) = (even(info.width as f64 * base * zoom_max), even(info.height as f64 * base * zoom_max));
         let grade = Grade::new(c)?.map(Arc::new);
-        self.sources.insert(c.id, Source { clip: c.clone(), room: (rw, rh), info, file, dw, dh, zoom_max, grade, decoder: None });
+        self.sources.insert(c.id, Source { clip: c.clone(), room: (rw, rh), info, file, dw, dh, zoom_max, grade, decoder: None, cutout: None });
         Ok(())
     }
 
-    /// One graded clip picture, `rw` x `rh`.
-    fn picture(&mut self, c: &Clip, index: i64, len: i64, rw: usize, rh: usize) -> Result<Vec<u16>> {
+    /// One graded clip picture, `rw` x `rh`, and how solid each spot is when parts are see-through.
+    fn picture(&mut self, c: &Clip, index: i64, len: i64, rw: usize, rh: usize) -> Result<(Vec<u16>, Option<Vec<u16>>)> {
         self.prepare(c, rw, rh)?;
         let s = self.sources.get_mut(&c.id).unwrap();
-        let far = s.decoder.as_ref().is_none_or(|d| index < d.at || index > d.at + 90);
+        if s.info.alpha && s.cutout.is_none() {
+            s.cutout = Some(cutout(&s.info, s.dw, s.dh)?);
+        }
+        let far = s.cutout.is_none() && s.decoder.as_ref().is_none_or(|d| !s.info.still && (index < d.at || index > d.at + 90));
         if far {
             s.decoder = Some(Decoder::open(&self.p, c, &s.info, &s.file, s.dw, s.dh, index)?);
         }
-        let d = s.decoder.as_mut().unwrap();
-        d.seek(index)?;
-        let src = &d.frame;
+        if let Some(d) = s.decoder.as_mut() {
+            d.seek(index)?;
+        }
+        let src = match (&s.cutout, &s.decoder) {
+            (Some((color, _)), _) => color,
+            (None, Some(d)) => &d.frame,
+            (None, None) => bail!("{} has no picture", s.file.display()),
+        };
         let part = if len > 1 { index as f64 / (len - 1) as f64 } else { 0.0 };
         // Ease in and out, so a push-in does not start with a jolt.
         let part = part * part * (3.0 - 2.0 * part);
@@ -233,13 +264,18 @@ impl Renderer {
             blurred_fill(src, s.dw, s.dh, &mut out, rw, rh);
         }
         place(src, s.dw, s.dh, &mut out, rw, rh, step, c.focus_x, c.focus_y);
+        let solid = s.cutout.as_ref().map(|(_, solid)| {
+            let mut out = vec![0u16; rw * rh * 3];
+            place(solid, s.dw, s.dh, &mut out, rw, rh, step, c.focus_x, c.focus_y);
+            out
+        });
         let scale = (s.dw as f64 / s.info.width as f64 / step) as f32;
         detail::denoise(&mut out, rw, rh, c.denoise as f32, scale);
         if let Some(g) = &s.grade {
             g.apply(&mut out);
         }
         detail::sharpen(&mut out, rw, rh, c.sharpen as f32, scale);
-        Ok(out)
+        Ok((out, solid))
     }
 
     /// The finished picture at a timeline frame, 16-bit RGB.
@@ -261,7 +297,11 @@ impl Renderer {
         for l in active {
             let c = self.p.clips[l.index].clone();
             let i = n - l.start;
-            let mut pic = self.picture(&c, i, l.len, w, h)?;
+            let (mut pic, solid) = self.picture(&c, i, l.len, w, h)?;
+            if let Some(solid) = solid {
+                // Nothing lies under the main track but black.
+                pic.iter_mut().zip(&solid).for_each(|(v, a)| *v = (*v as u32 * *a as u32 / 65535) as u16);
+            }
             dim(&mut pic, fade(i, l.len, self.p.frames(c.fade_in), self.p.frames(c.fade_out)));
             out = Some(match (out, c.transition) {
                 (Some(prev), Some(t)) => join(t.kind, &prev, &pic, w, (i + 1) as f32 / (l.overlap + 1) as f32),
@@ -277,11 +317,12 @@ impl Renderer {
             if rw == 0 || rh == 0 {
                 continue;
             }
-            let pic = self.picture(&o.clip, n - at, len, rw, rh)?;
+            let (pic, solid) = self.picture(&o.clip, n - at, len, rw, rh)?;
             let a = fade(n - at, len, self.p.frames(o.clip.fade_in), self.p.frames(o.clip.fade_out));
             for r in 0..rh {
                 let to = &mut out[((y + r) * w + x) * 3..][..rw * 3];
-                for (d, s) in to.iter_mut().zip(&pic[r * rw * 3..][..rw * 3]) {
+                for (i, (d, s)) in to.iter_mut().zip(&pic[r * rw * 3..][..rw * 3]).enumerate() {
+                    let a = solid.as_ref().map_or(a, |k| a * k[r * rw * 3 + i] as f32 / 65535.0);
                     *d = (*d as f32 + (*s as f32 - *d as f32) * a) as u16;
                 }
             }

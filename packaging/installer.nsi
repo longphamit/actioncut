@@ -10,12 +10,14 @@ OutFile "${OUT}"
 InstallDir "$LOCALAPPDATA\Programs\ActionCut"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-VIProductVersion "0.3.5.0"
+VIProductVersion "0.3.6.0"
 VIAddVersionKey "ProductName" "ActionCut"
 VIAddVersionKey "FileDescription" "ActionCut Setup"
-VIAddVersionKey "FileVersion" "0.3.5"
+VIAddVersionKey "FileVersion" "0.3.6"
 VIAddVersionKey "LegalCopyright" "ActionCut"
 
+!define MUI_ICON "icon.ico"
+!define MUI_UNICON "icon.ico"
 !define MUI_WELCOMEPAGE_TEXT "ActionCut là phần mềm edit video: bạn kéo thả trong cửa sổ, hoặc để Claude edit cùng qua MCP. FFmpeg đã có sẵn trong bộ cài.$\r$\n$\r$\nKhông cần thoát Claude hay đóng ActionCut trước khi cài."
 !define MUI_FINISHPAGE_TEXT "Bây giờ không cần đóng gì. Claude dùng kết nối mới từ lần mở sau; cửa sổ ActionCut đang mở cũng vậy.$\r$\n$\r$\nMuốn thử, hãy hỏi Claude: Kiểm tra ActionCut đã sẵn sàng chưa.$\r$\n$\r$\nActionCut đọc video trong thư mục Videos và lưu project vào Videos\ActionCut."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\actioncut-app.exe"
@@ -47,7 +49,8 @@ Section "ActionCut và FFmpeg" Main
   CreateShortcut "$SMPROGRAMS\ActionCut\Kết nối với Claude.lnk" "$INSTDIR\actioncut.exe" "connect --pause"
   CreateShortcut "$SMPROGRAMS\ActionCut\Gỡ cài đặt ActionCut.lnk" "$INSTDIR\uninstall.exe"
   WriteRegStr HKCU "${KEY}" "DisplayName" "ActionCut"
-  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.5"
+  WriteRegStr HKCU "${KEY}" "DisplayIcon" "$INSTDIR\actioncut-app.exe"
+  WriteRegStr HKCU "${KEY}" "DisplayVersion" "0.3.6"
   WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${KEY}" "NoModify" 1

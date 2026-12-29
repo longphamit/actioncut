@@ -5,6 +5,7 @@ mod activity;
 mod loader;
 mod picture;
 mod player;
+mod theme;
 mod timeline;
 
 use crate::edit;
@@ -84,6 +85,7 @@ pub struct App {
     camera_result: Option<Result<Vec<crate::camera::Candidate>, String>>,
     player: Player,
     picture: Option<egui::TextureHandle>,
+    logo: egui::TextureHandle,
 
     watching: Watching,
     compare: Option<Compare>,
@@ -97,6 +99,8 @@ pub struct App {
     new_fps: u32,
     delete_project: Option<String>,
     importing: bool,
+    /// The list of what each plan changes is open.
+    comparing_plans: bool,
     /// Why a plan was not loaded.
     plan_error: Option<String>,
     export_final: bool,
@@ -147,6 +151,11 @@ impl App {
             camera_result: None,
             player: Player::new(&cc.egui_ctx),
             picture: None,
+            logo: {
+                let i = icon();
+                let image = egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba);
+                cc.egui_ctx.load_texture("logo", image, egui::TextureOptions::LINEAR)
+            },
             watching: Watching::default(),
             compare: None,
             balancing: None,
@@ -157,6 +166,7 @@ impl App {
             new_fps: 30,
             delete_project: None,
             importing: false,
+            comparing_plans: false,
             plan_error: None,
             export_final: true,
             export_codec: 0,
@@ -354,8 +364,11 @@ impl App {
         }
         let first = self.p.clips.is_empty();
         self.change(|p| {
-            p.size_from_first_video(info.width, info.height);
-            let c = Clip::new(p.take_id(), info.path, info.duration);
+            if !info.still {
+                p.size_from_first_video(info.width, info.height);
+            }
+            let end = info.clip_end();
+            let c = Clip::new(p.take_id(), info.path, end);
             p.clips.insert(index.unwrap_or(usize::MAX).min(p.clips.len()), c);
             Ok(())
         });
@@ -365,9 +378,15 @@ impl App {
     fn add_overlay(&mut self, file: &Path, at: f64) {
         let Some(info) = self.known(file) else { return };
         self.change(|p| {
-            let mut clip = Clip::new(p.take_id(), info.path, info.duration);
+            let end = info.clip_end();
+            let mut clip = Clip::new(p.take_id(), info.path, end);
             clip.mute = true;
-            p.overlays.push(Overlay { at, rect: [0.0, 0.0, 1.0, 1.0], clip });
+            let mut rect = [0.0, 0.0, 1.0, 1.0];
+            if info.alpha {
+                // Most likely a logo: whole, in the top right corner.
+                (rect, clip.fit) = ([0.66, 0.04, 0.3, 0.3], Fit::Fit);
+            }
+            p.overlays.push(Overlay { at, rect, clip });
             Ok(())
         });
     }
@@ -470,6 +489,7 @@ impl App {
                             if new || (self.open && self.p.name == name) {
                                 self.dialog = Dialog::None;
                                 self.open_project(&name);
+                                self.comparing_plans = true;
                             }
                             self.say(Ok(format!("Đã nhập JSON vào dự án {name}. Tích từng file JSON trong Thư viện để xem và so sánh.")));
                         }
@@ -509,13 +529,70 @@ impl App {
         }
     }
 
-    /// The imported JSON files, with a tick for those in use.
+    /// What each JSON file does to the source videos, side by side.
+    fn plan_changes(&mut self, ctx: &egui::Context) {
+        if !self.open || self.p.plans.is_empty() {
+            self.comparing_plans = false;
+            return;
+        }
+        let mut columns = Vec::new();
+        for x in &self.p.plans {
+            let Some(v) = crate::plan::version(&self.p, x.id) else { continue };
+            for c in &v.clips {
+                if !self.infos.contains_key(&c.file) {
+                    self.loader.ask(Job::Probe(c.file.clone()));
+                }
+            }
+            columns.push((x.id, x.name.clone(), x.used, crate::plan::summary(&v, |f| self.infos.get(f).map(|i| i.duration))));
+        }
+        const COLUMN: f32 = 290.0;
+        let screen = ctx.content_rect().size();
+        let wide = (columns.len() as f32 * (COLUMN + 20.0)).min(screen.x - 80.0).max(COLUMN);
+        let mut tick = None;
+        let m = egui::Modal::new(egui::Id::unique("plan_changes")).show(ctx, |ui| {
+            ui.set_width(wide);
+            ui.heading("Thay đổi so với video gốc");
+            ui.add_space(8.0);
+            egui::ScrollArea::both().max_height((screen.y - 200.0).max(200.0)).show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    for (id, name, used, lines) in &columns {
+                        ui.push_id(id, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(COLUMN);
+                                let mut on = *used;
+                                if ui.checkbox(&mut on, RichText::new(name).strong()).changed() {
+                                    tick = Some((*id, on));
+                                }
+                                for line in lines {
+                                    ui.add(egui::Label::new(format!("• {line}")).wrap());
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+            ui.add_space(8.0);
+            ui.button("Đóng").clicked()
+        });
+        if let Some((id, on)) = tick {
+            self.change(|p| crate::plan::set_used(p, id, on));
+            self.fit_timeline = true;
+        }
+        if m.inner || m.should_close() {
+            self.comparing_plans = false;
+        }
+    }
+
+    /// The imported JSON files, with a tick for the one in use.
     fn plan_list(&mut self, ui: &mut egui::Ui) {
         let plans: Vec<(u32, String, bool)> = self.p.plans.iter().map(|x| (x.id, x.name.clone(), x.used)).collect();
         if plans.is_empty() {
             return;
         }
         ui.separator();
+        if ui.button("📊 Xem thay đổi của từng file").on_hover_text("Liệt kê mỗi file JSON cắt gì, chỉnh gì so với video gốc").clicked() {
+            self.comparing_plans = true;
+        }
         ui.strong("File JSON").on_hover_text("Mỗi file là một phương án. Tích một file để xem và dùng nó; bỏ tích để về video gốc chưa chỉnh.");
         let (mut tick, mut drop) = (None, None);
         egui::ScrollArea::vertical().id_salt("plans").max_height(120.0).show(ui, |ui| {
@@ -545,7 +622,7 @@ impl App {
     }
 
     fn plan_button(&mut self, ui: &mut egui::Ui) {
-        let name = if self.importing { "Đang nạp..." } else { "Nhập JSON" };
+        let name = if self.importing { "Đang nạp..." } else { "📥 Nhập JSON" };
         let b = ui.add_enabled(!self.importing, egui::Button::new(name)).on_hover_text("Nhập một hoặc nhiều file kế hoạch do AI viết");
         if b.clicked()
             && let Some(f) = rfd::FileDialog::new().add_filter("Kế hoạch JSON", &["json"]).pick_files()
@@ -557,10 +634,14 @@ impl App {
     /// The format for an agent, with the videos in the library so that it can name them.
     fn plan_guide(&self) -> String {
         let mut text = String::from(crate::plan::GUIDE);
-        text += "\n## Video và nhạc trong thư viện\n\n";
+        text += "\n## Video, ảnh và nhạc trong thư viện\n\n";
+        if self.files.is_empty() {
+            text += "Thư viện đang trống. Hãy hỏi người dùng đường dẫn hoặc tên file video.\n";
+        }
         for f in self.files.iter().take(200) {
             text += &format!("- {}", f.display());
             match self.infos.get(f) {
+                Some(i) if i.still => text += &format!(" (ảnh, {}x{})\n", i.width, i.height),
                 Some(i) if i.has_video => text += &format!(" ({:.1} giây, {}x{}, {:.0} fps)\n", i.duration, i.width, i.height, i.fps),
                 Some(i) => text += &format!(" ({:.1} giây, chỉ có tiếng)\n", i.duration),
                 None => text += "\n",
@@ -582,7 +663,7 @@ impl App {
             self.loader.ask_again(Job::Scan(path));
         } else if media::has_ext(&path, &["json"]) {
             self.import_plans(vec![path]);
-        } else if media::has_ext(&path, media::VIDEO_EXT) || media::has_ext(&path, AUDIO_EXT) {
+        } else if media::is_media(&path) {
             if self.hidden.contains(&path) {
                 self.hidden.retain(|h| *h != path);
                 self.remember();
@@ -602,7 +683,7 @@ impl App {
                 self.files.sort();
             }
         } else {
-            self.say(Err(anyhow::anyhow!("{} không phải file video hay nhạc", path.display())));
+            self.say(Err(anyhow::anyhow!("{} không phải file video, ảnh hay nhạc", path.display())));
         }
     }
 
@@ -619,7 +700,7 @@ impl App {
     }
 
     fn keys(&mut self, ctx: &egui::Context) {
-        if !self.open || ctx.text_edit_focused() || self.dialog != Dialog::None || self.delete_project.is_some() {
+        if !self.open || ctx.text_edit_focused() || self.dialog != Dialog::None || self.delete_project.is_some() || self.comparing_plans {
             return;
         }
         let hit = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
@@ -649,7 +730,7 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
-            if ui.button("Trang chủ").clicked() {
+            if ui.button("🏠 Trang chủ").clicked() {
                 self.save_now();
                 self.player.stop();
                 self.open = false;
@@ -667,29 +748,29 @@ impl App {
             if let Some(n) = pick {
                 self.open_project(&n);
             }
-            if ui.button("Project mới").clicked() {
+            if ui.button("➕ Project mới").clicked() {
                 self.dialog = Dialog::New;
             }
             ui.separator();
             let (undo, redo) = if self.open { self.store.can_step(&self.p.name) } else { (false, false) };
-            if ui.add_enabled(undo, egui::Button::new("Hoàn tác")).on_hover_text("Ctrl+Z").clicked() {
+            if ui.add_enabled(undo, egui::Button::new("⟲ Hoàn tác")).on_hover_text("Ctrl+Z").clicked() {
                 self.step(true);
             }
-            if ui.add_enabled(redo, egui::Button::new("Làm lại")).on_hover_text("Ctrl+Y").clicked() {
+            if ui.add_enabled(redo, egui::Button::new("⟳ Làm lại")).on_hover_text("Ctrl+Y").clicked() {
                 self.step(false);
             }
             ui.separator();
-            if ui.add_enabled(!self.p.clips.is_empty(), egui::Button::new("Tách")).on_hover_text("Tách clip tại vạch đỏ (phím S)").clicked() {
+            if ui.add_enabled(!self.p.clips.is_empty(), egui::Button::new("✂ Tách")).on_hover_text("Tách clip tại vạch đỏ (phím S)").clicked() {
                 self.split();
             }
-            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Xoá")).on_hover_text("Xoá mục đang chọn (phím Delete)").clicked() {
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("🗑 Xoá")).on_hover_text("Xoá mục đang chọn (phím Delete)").clicked() {
                 self.delete();
             }
-            if ui.add_enabled(self.open, egui::Button::new("Thêm chữ")).clicked() {
+            if ui.add_enabled(self.open, egui::Button::new("🗛 Thêm chữ")).clicked() {
                 self.add_title();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let b = egui::Button::new(RichText::new("Xuất video").strong().color(Color32::BLACK)).fill(Color32::from_rgb(255, 200, 60));
+                let b = theme::main_button("📤 Xuất video");
                 if ui.add_enabled(!self.p.clips.is_empty(), b).clicked() {
                     self.dialog = Dialog::Export;
                 }
@@ -704,17 +785,18 @@ impl App {
     fn dashboard(&mut self, ui: &mut egui::Ui) {
         ui.add_space(24.0);
         ui.horizontal(|ui| {
-            ui.heading("Dự án của bạn");
+            ui.add(egui::Image::new((self.logo.id(), vec2(40.0, 40.0))));
+            ui.label(RichText::new("Dự án của bạn").size(24.0).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("+ Dự án mới").clicked() {
+                if ui.add(theme::main_button("➕ Dự án mới")).clicked() {
                     self.dialog = Dialog::New;
                 }
                 self.plan_button(ui);
-                if ui.button("Chép mẫu cho AI").on_hover_text("Chép cách viết file JSON và danh sách video trong thư viện, để dán cho AI").clicked() {
+                if ui.button("📋 Chép mẫu cho AI").on_hover_text("Chép cách viết file JSON và danh sách video trong thư viện, để dán cho AI").clicked() {
                     ui.ctx().copy_text(self.plan_guide());
                     self.say(Ok("Đã chép. Dán cho AI rồi viết thêm yêu cầu của bạn.".into()));
                 }
-                if ui.button("Lưu mẫu").on_hover_text("Lưu bản mẫu thành file để gửi cho AI").clicked()
+                if ui.button("💾 Lưu mẫu").on_hover_text("Lưu bản mẫu thành file để gửi cho AI").clicked()
                     && let Some(f) = rfd::FileDialog::new().add_filter("Văn bản", &["md", "txt"]).set_file_name("mau-json-actioncut.md").save_file()
                 {
                     let saved = std::fs::write(&f, self.plan_guide());
@@ -733,10 +815,10 @@ impl App {
         egui::ScrollArea::vertical().show(ui, |ui| {
             for name in projects {
                 ui.horizontal(|ui| {
-                    if ui.add_sized([320.0, 38.0], egui::Button::new(&name)).clicked() {
+                    if ui.add_sized([420.0, 44.0], egui::Button::new(RichText::new(format!("🎬  {name}")).size(15.0))).clicked() {
                         self.open_project(&name);
                     }
-                    if ui.add_enabled(self.exporting.is_none() || self.p.name != name, egui::Button::new("Xoá"))
+                    if ui.add_enabled(self.exporting.is_none() || self.p.name != name, egui::Button::new("🗑 Xoá"))
                         .on_hover_text("Không thể xoá dự án đang xuất video")
                         .clicked() {
                         self.delete_project = Some(name.clone());
@@ -752,7 +834,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.strong("Thư viện");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Tải lại").on_hover_text("Tìm lại file mới trong các thư mục").clicked() {
+                if ui.button("🔃 Tải lại").on_hover_text("Tìm lại file mới trong các thư mục").clicked() {
                     for f in self.folders.clone() {
                         self.loader.ask_again(Job::Scan(f));
                     }
@@ -760,12 +842,13 @@ impl App {
             });
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Thêm video").clicked()
-                && let Some(files) = rfd::FileDialog::new().add_filter("Video", media::VIDEO_EXT).pick_files()
+            let all = [media::VIDEO_EXT, media::IMAGE_EXT, AUDIO_EXT].concat();
+            if ui.add(theme::main_button("➕ Thêm video, ảnh, nhạc")).on_hover_text("Chọn một hoặc nhiều file video, ảnh, nhạc hay tiếng").clicked()
+                && let Some(files) = rfd::FileDialog::new().add_filter("Video, ảnh và nhạc", &all).add_filter("Video", media::VIDEO_EXT).add_filter("Ảnh", media::IMAGE_EXT).add_filter("Nhạc", AUDIO_EXT).pick_files()
             {
                 for file in files { self.import(file); }
             }
-            if ui.button("Thêm thư mục").clicked()
+            if ui.button("📁 Thêm thư mục").on_hover_text("Thêm mọi video, ảnh và nhạc trong một thư mục").clicked()
                 && let Some(d) = rfd::FileDialog::new().pick_folder()
             {
                 self.import(d);
@@ -779,7 +862,7 @@ impl App {
         }
         egui::CollapsingHeader::new("Camera DJI (thử nghiệm)").show(ui, |ui| {
             ui.label("Tìm thiết bị Bluetooth gần đây. Kết nối và tải video qua Wi-Fi đang phát triển.");
-            if ui.add_enabled(!self.camera_scanning, egui::Button::new("Tìm camera")).clicked() {
+            if ui.add_enabled(!self.camera_scanning, egui::Button::new("📷 Tìm camera")).clicked() {
                 self.camera_scanning = true;
                 self.camera_result = None;
                 self.loader.ask_again(Job::Cameras);
@@ -795,7 +878,7 @@ impl App {
         });
         ui.separator();
         if self.files.is_empty() {
-            ui.label("Chưa có video. Bấm Thêm thư mục, hoặc kéo file từ máy thả vào cửa sổ này.");
+            ui.label("Chưa có video, ảnh hay nhạc. Bấm Thêm video, ảnh, nhạc hoặc Thêm thư mục, hoặc kéo file từ máy thả vào cửa sổ này.");
         }
         let (mut add, mut hide) = (None, None);
         const ROW: f32 = 58.0;
@@ -828,6 +911,7 @@ impl App {
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
                 paint.text(egui::pos2(left, rect.top() + 18.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), Color32::from_gray(230));
                 let note = match (&info, self.broken.get(&file)) {
+                    (Some(i), _) if i.still => format!("Ảnh  {}x{}", i.width, i.height),
                     (Some(i), _) if i.has_video => format!("{}  {}x{}  {:.0} fps", time_text(i.duration), i.width, i.height, i.fps),
                     (Some(i), _) => time_text(i.duration),
                     (None, Some(_)) => "Không đọc được".into(),
@@ -838,7 +922,7 @@ impl App {
                 let x = ui.interact(cross, ui.unique_id().with(("hide", &file)), egui::Sense::click());
                 let shade = if x.hovered() { Color32::from_rgb(255, 130, 110) } else { Color32::from_gray(150) };
                 ui.painter().text(cross.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(18.0), shade);
-                if x.on_hover_text("Bỏ khỏi thư viện. File trên máy vẫn còn; bấm Thêm video để đưa lại.").clicked() {
+                if x.on_hover_text("Bỏ khỏi thư viện. File trên máy vẫn còn; bấm Thêm video, ảnh, nhạc để đưa lại.").clicked() {
                     hide = Some(file.clone());
                 }
                 if info.is_some() {
@@ -884,22 +968,22 @@ impl App {
             let label = if self.player.preparing() {
                 "Đang trộn tiếng..."
             } else if self.player.playing() {
-                "Dừng"
+                "⏸ Dừng"
             } else {
-                "Phát"
+                "▶ Phát"
             };
             if ui.add_sized([130.0, 28.0], egui::Button::new(label)).on_hover_text("Phím cách").clicked() {
                 self.toggle_play();
             }
-            if ui.button("Về đầu").clicked() {
+            if ui.button("⏮ Về đầu").clicked() {
                 self.seek(0);
             }
             ui.monospace(format!("{} / {}", time_text(self.p.seconds(self.frame)), time_text(self.p.seconds(self.p.total_frames()))));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Vừa khung").on_hover_text("Hiện cả timeline. Ctrl + lăn chuột để phóng to, thu nhỏ").clicked() {
+                if ui.button("↔ Vừa khung").on_hover_text("Hiện cả timeline. Ctrl + lăn chuột để phóng to, thu nhỏ").clicked() {
                     self.fit_timeline = true;
                 }
-                if !self.p.clips.is_empty() && ui.selectable_label(self.compare.is_some(), "So với gốc").on_hover_text("Bên trái là hình gốc chưa chỉnh màu, bên phải là bản hiện tại").clicked() {
+                if !self.p.clips.is_empty() && ui.selectable_label(self.compare.is_some(), "◧ So với gốc").on_hover_text("Bên trái là hình gốc chưa chỉnh màu, bên phải là bản hiện tại").clicked() {
                     self.show_beside(if self.compare.is_some() { None } else { Some(Compare::original()) });
                 }
             });
@@ -1045,7 +1129,7 @@ impl App {
                     ui.horizontal(|ui| {
                         let enter = ui.input(|i| i.key_pressed(Key::Enter));
                         let ready = !self.new_name.trim().is_empty();
-                        if ui.add_enabled(ready, egui::Button::new("Tạo")).clicked() || (enter && ready) {
+                        if ui.add_enabled(ready, theme::main_button("Tạo")).clicked() || (enter && ready) {
                             let (_, w, h) = SHAPES[self.new_shape];
                             let mut p = Project::new(self.new_name.trim(), w, h, (self.new_fps, 1));
                             p.auto_size = self.new_shape == 0;
@@ -1136,7 +1220,7 @@ impl App {
                     }
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Bắt đầu xuất").clicked() {
+                        if ui.add(theme::main_button("📤 Bắt đầu xuất")).clicked() {
                             self.start_export();
                         }
                         close |= ui.button("Đóng").clicked();
@@ -1146,6 +1230,9 @@ impl App {
                     self.dialog = Dialog::None;
                 }
             }
+        }
+        if self.comparing_plans {
+            self.plan_changes(ctx);
         }
         if let Some(e) = self.plan_error.clone() {
             let m = egui::Modal::new(egui::Id::unique("plan_error")).show(ctx, |ui| {
@@ -1498,6 +1585,10 @@ fn music_panel(ui: &mut egui::Ui, m: &mut Music) {
     });
 }
 
+fn icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../packaging/icon.png")).unwrap_or_default()
+}
+
 fn style(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
     // The built-in font lacks some Vietnamese letters; the one used for titles has them.
@@ -1511,14 +1602,14 @@ fn style(ctx: &egui::Context) {
         }
         ctx.set_fonts(fonts);
     }
-    ctx.global_style_mut(|s| {
-        s.spacing.item_spacing = vec2(8.0, 6.0);
-        s.spacing.button_padding = vec2(8.0, 4.0);
-        s.spacing.slider_width = 130.0;
-    });
+    ctx.global_style_mut(theme::apply);
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        theme::BASE.to_normalized_gamma_f32()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // By the third frame, the first ones have been shown.
@@ -1540,12 +1631,12 @@ impl eframe::App for App {
         self.keys(&ctx);
 
         if self.open {
-            egui::Panel::top("bar").exact_size(44.0).show(ui, |ui| self.top_bar(ui));
+            egui::Panel::top("bar").exact_size(50.0).show_separator_line(false).frame(theme::tile()).show(ui, |ui| self.top_bar(ui));
         }
         if let Some((text, good, at)) = &self.message {
             let (text, good, old) = (text.clone(), *good, at.elapsed() > Duration::from_secs(if *good { 6 } else { 20 }));
             let mut close = old;
-            egui::Panel::bottom("message").show(ui, |ui| {
+            egui::Panel::bottom("message").show_separator_line(false).frame(theme::tile()).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let c = if good { Color32::from_rgb(130, 220, 150) } else { Color32::from_rgb(255, 130, 110) };
                     close |= ui.small_button("Đóng").clicked();
@@ -1557,12 +1648,12 @@ impl eframe::App for App {
             }
         }
         if self.open {
-            egui::Panel::bottom("timeline").default_size(236.0).min_size(210.0).resizable(true).frame(egui::Frame::NONE).show(ui, |ui| self.timeline(ui));
-            egui::Panel::left("library").default_size(300.0).min_size(220.0).show(ui, |ui| self.side(ui));
-            egui::Panel::right("inspector").default_size(330.0).min_size(300.0).show(ui, |ui| self.inspector(ui));
-            egui::CentralPanel::default().show(ui, |ui| self.monitor(ui));
+            egui::Panel::bottom("timeline").default_size(236.0).min_size(210.0).resizable(true).show_separator_line(false).frame(egui::Frame::NONE.outer_margin(3.0)).show(ui, |ui| self.timeline(ui));
+            egui::Panel::left("library").default_size(300.0).min_size(220.0).show_separator_line(false).frame(theme::tile()).show(ui, |ui| self.side(ui));
+            egui::Panel::right("inspector").default_size(330.0).min_size(300.0).show_separator_line(false).frame(theme::tile()).show(ui, |ui| self.inspector(ui));
+            egui::CentralPanel::default().frame(theme::tile()).show(ui, |ui| self.monitor(ui));
         } else {
-            egui::CentralPanel::default().show(ui, |ui| self.dashboard(ui));
+            egui::CentralPanel::default().frame(theme::tile().inner_margin(egui::Margin::symmetric(28, 8))).show(ui, |ui| self.dashboard(ui));
         }
         self.dialogs(&ctx);
         self.save_touched(&ctx);
@@ -1591,8 +1682,9 @@ pub const CLOSED: &str = "closed";
 
 /// `ready` is a file to create once the window has drawn, which tells the parent that it works.
 pub fn run(projects: PathBuf, videos: PathBuf, glow: bool, ready: Option<PathBuf>) -> Result<()> {
+    let icon = icon();
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("ActionCut").with_inner_size([1280.0, 680.0]).with_min_inner_size([960.0, 560.0]).with_maximized(true),
+        viewport: egui::ViewportBuilder::default().with_title("ActionCut").with_icon(icon).with_inner_size([1280.0, 680.0]).with_min_inner_size([960.0, 560.0]).with_maximized(true),
         renderer: if glow { eframe::Renderer::Glow } else { eframe::Renderer::Wgpu },
         ..Default::default()
     };

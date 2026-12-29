@@ -69,6 +69,7 @@ người --> app/, edit.rs -------------------------------------+
 | `src/setup.rs`, `src/main.rs` | Tự kiểm tra, đăng ký với ứng dụng Claude, dòng lệnh |
 | `src/edit.rs` | Thao tác tay trên timeline, tách khỏi phần vẽ để test được |
 | `src/app/` | Cửa sổ (egui): `mod.rs` khung và bảng chỉnh, `timeline.rs`, `player.rs` phát hình và tiếng, `loader.rs` việc chậm chạy nền |
+| `src/app/theme.rs` | Màu, bo góc, khoảng cách của cửa sổ |
 | `src/app/picture.rs` | Cân trắng, độ nét, đường cong, so trước và sau trên hình |
 | `src/app/activity.rs` | Tab "Hoạt động của agent" |
 | `src/bin/actioncut-app.rs` | Mở cửa sổ, đổi hệ đồ hoạ khi driver lỗi |
@@ -97,7 +98,9 @@ người --> app/, edit.rs -------------------------------------+
 - Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
 
-## Trạng thái (29/12/2026, bản 0.3.5)
+## Trạng thái (29/12/2026, bản 0.3.6)
+
+Bản 0.3.6: bản mẫu cho AI có phần Chỉnh màu, yêu cầu AI tự đo và chọn màu cho từng clip. Thêm logo (`packaging/icon.png`, `icon.ico`) cho cửa sổ, file exe (`build.rs`) và bộ cài. Thêm bảng liệt kê thay đổi của từng file JSON (`plan::summary`). Nút thêm file ghi rõ "Thêm video, ảnh, nhạc". Dùng được ảnh jpg, png, webp, bmp làm clip hoặc lớp trên (`MediaInfo::still`, mặc định 5 giây; ảnh trong suốt đi qua `render::cutout`). Giao diện mới: màu theo logo, bo góc, nút có biểu tượng, gom ở `src/app/theme.rs`. Đã nạp thử qua MCP một kế hoạch có ảnh jpg xoay dọc và PNG nửa trong suốt, hình xem trước đúng. Chưa chạy `cargo test`, chưa mở cửa sổ xem giao diện mới.
 
 Bản 0.3.5: tích một file JSON thì thay cả timeline và thông số, bỏ tích thì về bản gốc (0.3.4 nối thêm vào sau timeline). Project từ 0.3.4 được chuyển khi mở (`plan::upgrade`). Đã thử `use_plan` trên bản sao một project thật từ 0.3.4: tích ra 8 clip có màu, bỏ tích về video gốc. Chưa chạy `cargo test`, chưa bấm thử trong cửa sổ, chưa có test cho phần này.
 

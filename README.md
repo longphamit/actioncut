@@ -43,9 +43,9 @@ Tự build (cần [Rust](https://rustup.rs)): `cargo install --path . --locked`.
 
 File được kiểm tra trước khi nạp. Có lỗi thì không nạp phần nào và ActionCut liệt kê mọi lỗi, bấm **Chép lỗi để gửi cho AI** để nhờ sửa. Nhập từ Trang chủ tạo một project mới, không đè project cũ; nhập trong một project đang mở thì thêm vào danh sách File JSON của project đó. Nếu AI chỉ ghi tên file, ActionCut tìm trong thư viện, nên hãy thêm thư mục chứa video trước. Mẫu đầy đủ: [src/plan.md](src/plan.md).
 
-**Có nhiều phương án:** chọn nhiều file JSON cùng lúc, hoặc nhập thêm trong Thư viện của dự án. Mỗi file là một phương án dựng. Tích một file để xem và dùng nó, file kia tự bỏ tích; cả timeline lẫn các thông số bên phải đổi theo. Bỏ tích thì về phần dựng trước khi nhập JSON, hoặc video gốc với thông số mặc định nếu dự án bắt đầu từ JSON. Chỉnh sửa trong từng phương án được giữ lại khi đổi qua đổi lại. Nút **Xoá** bỏ file khỏi dự án, file trên máy vẫn còn.
+**Có nhiều phương án:** chọn nhiều file JSON cùng lúc, hoặc nhập thêm trong Thư viện của dự án. Mỗi file là một phương án dựng. Tích một file để xem và dùng nó, file kia tự bỏ tích; cả timeline lẫn các thông số bên phải đổi theo. Bỏ tích thì về phần dựng trước khi nhập JSON, hoặc video gốc với thông số mặc định nếu dự án bắt đầu từ JSON. Chỉnh sửa trong từng phương án được giữ lại khi đổi qua đổi lại. Nút **Xem thay đổi của từng file** liệt kê cạnh nhau mỗi file cắt đoạn nào, tăng giảm màu bao nhiêu, thêm chữ, nhạc, chuyển cảnh gì. Nút **Xoá** bỏ file khỏi dự án, file trên máy vẫn còn.
 
-Dấu × ở mỗi video bỏ video khỏi thư viện, không xoá file gốc; bấm **Thêm video** để đưa lại. Nếu không chép được mẫu, bấm **Lưu mẫu** để lưu thành file.
+Dấu × ở mỗi video bỏ video khỏi thư viện, không xoá file gốc; bấm **Thêm video, ảnh, nhạc** để đưa lại. Nếu không chép được mẫu, bấm **Lưu mẫu** để lưu thành file.
 
 ## Agent làm được gì
 
@@ -86,7 +86,8 @@ Mở ActionCut từ Desktop hoặc menu Start để vào trang danh sách dự �
 
 - Khi tạo dự án, mặc định khung hình theo video đầu tiên đưa vào thư viện hoặc hàng Video chính. Cũng có thể chọn ngang 16:9 hoặc dọc 9:16, và đổi lại trong bảng Project.
 - Trang dự án có nút Xoá và yêu cầu xác nhận. Dự án bị ẩn khỏi danh sách; file `project.deleted.json`, lịch sử và video đã xuất vẫn nằm trong thư mục dự án để có thể khôi phục thủ công. Video gốc không bị xoá. Muốn khôi phục, đóng cửa sổ và MCP của ActionCut rồi đổi `project.deleted.json` thành `project.json`.
-- Bấm Thêm video hoặc kéo file từ máy vào thư viện; sau đó kéo xuống timeline hoặc nhấp đúp để thêm.
+- Bấm Thêm video, ảnh, nhạc hoặc kéo file từ máy vào thư viện; sau đó kéo xuống timeline hoặc nhấp đúp để thêm.
+- Ảnh (jpg, png, webp, bmp) dùng như một clip, mặc định hiện 5 giây; kéo mép để đổi thời gian. Kéo lên hàng Lớp trên để ảnh đè lên video. Logo PNG nền trong suốt đặt ở góc phải trên, giữ phần trong suốt; đổi chỗ ở bảng bên phải.
 
 - Kéo video từ thư viện xuống hàng Video chính, lên hàng Lớp trên, hoặc kéo nhạc xuống hàng Nhạc. Nhấp đúp để thêm vào cuối.
 - Kéo hai mép để cắt, kéo thân để đổi chỗ. Ctrl + lăn chuột để phóng to timeline.

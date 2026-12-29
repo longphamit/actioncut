@@ -210,7 +210,7 @@ impl App {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let mut open = self.watching.open;
-            ui.selectable_value(&mut open, false, "Thư viện");
+            ui.selectable_value(&mut open, false, "📚 Thư viện");
             let busy = self.watching.log.entries.last().is_some_and(|e| !e.done && now() - e.time < 600.0);
             let title = match (busy, self.watching.unseen()) {
                 (true, _) => "Hoạt động của agent ●".to_string(),

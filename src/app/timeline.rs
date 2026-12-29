@@ -1,6 +1,6 @@
 //! The timeline: drawing, dragging, trimming and dropping.
 
-use super::App;
+use super::{App, theme};
 use super::loader::Job;
 use crate::edit::{self, Span};
 use crate::media::{self, AUDIO_EXT};
@@ -118,13 +118,13 @@ impl App {
         let r = ui.interact(area, ui.scope_id().with("timeline"), Sense::click_and_drag());
         self.zoom_and_scroll(ui, &r, view);
         let paint = ui.painter().with_clip_rect(area);
-        paint.rect_filled(area, 0.0, Color32::from_gray(24));
+        paint.rect_filled(area, 10.0, theme::PANEL);
 
         let mut items = Vec::new();
         for (row, (s, lanes)) in rows.iter().zip(&placed) {
             let back = Rect::from_min_size(pos2(area.left(), row.top), vec2(area.width(), row.height));
-            paint.rect_filled(back, 0.0, Color32::from_gray(32));
-            paint.text(back.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, row.name, FontId::proportional(12.0), Color32::from_gray(165));
+            paint.rect_filled(back.shrink2(vec2(4.0, 0.0)), 6.0, Color32::from_rgb(34, 36, 46));
+            paint.text(back.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, row.name, FontId::proportional(12.0), Color32::from_gray(165));
             for (s, lane) in s.iter().zip(lanes) {
                 let top = row.top + *lane as f32 * (row.lane + GAP);
                 let rect = Rect::from_min_max(pos2(x(self, s.start), top), pos2(x(self, s.end).max(x(self, s.start) + 3.0), top + row.lane));
@@ -256,7 +256,7 @@ impl App {
         clip.circle_filled(pos2(head, area.top() + 5.0), 5.0, Color32::from_rgb(255, 80, 70));
         if self.p.clips.is_empty() {
             let c = pos2(view.center().x, rows[2].top + rows[2].height / 2.0);
-            clip.text(c, Align2::CENTER_CENTER, "Kéo video từ thư viện thả vào đây", FontId::proportional(15.0), Color32::from_gray(150));
+            clip.text(c, Align2::CENTER_CENTER, "Kéo video hoặc ảnh từ thư viện thả vào đây", FontId::proportional(15.0), Color32::from_gray(150));
         }
     }
 
@@ -357,6 +357,8 @@ impl App {
     }
 
     pub fn thumb(&mut self, file: &Path, time: f64) -> Option<egui::TextureId> {
+        // A photo looks the same at every moment.
+        let time = if media::has_ext(file, media::IMAGE_EXT) { 0.0 } else { time };
         let key = (file.to_path_buf(), (time * 10.0).round().max(0.0) as u32);
         if let Some(t) = self.thumbs.get(&key) {
             return t.as_ref().map(|t| t.id());

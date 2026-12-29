@@ -4,7 +4,7 @@
 //! problem nothing is loaded.
 
 use crate::grade::Lut3;
-use crate::media::{self, AUDIO_EXT, VIDEO_EXT, has_ext};
+use crate::media::{self, IMAGE_EXT, has_ext, is_media};
 use crate::model::*;
 use crate::text;
 use anyhow::{Result, anyhow, bail};
@@ -140,8 +140,8 @@ impl Reader<'_> {
         };
         let here = format!("{at} > file");
         let path = self.path(&here, &map.remove("file").unwrap_or_default())?;
-        if !has_ext(&path, VIDEO_EXT) && !has_ext(&path, AUDIO_EXT) {
-            self.wrong(&here, format!("{} không phải file video hay nhạc", path.display()));
+        if !is_media(&path) {
+            self.wrong(&here, format!("{} không phải file video, ảnh hay nhạc", path.display()));
             return None;
         }
         match media::probe(&path) {
@@ -163,7 +163,7 @@ impl Reader<'_> {
         if let (Some(z), None) = (given.get("zoom").cloned(), given.get("zoom_end")) {
             given["zoom_end"] = z;
         }
-        let mut plain = json!(Clip::new(id, PathBuf::new(), info.duration));
+        let mut plain = json!(Clip::new(id, PathBuf::new(), info.clip_end()));
         self.fill(at, &mut plain, &given);
         let lut = plain["lut"].take();
         let mut c: Clip = self.finish(at, plain)?;
@@ -178,7 +178,8 @@ impl Reader<'_> {
         if c.end <= c.start {
             self.wrong(at, format!("end ({}) phải lớn hơn start ({})", number(c.end), number(c.start)));
         } else if c.end > info.duration + 0.05 {
-            self.wrong(at, format!("end là {} giây nhưng video chỉ dài {} giây", number(c.end), number(info.duration)));
+            let what = if info.still { "ảnh chỉ hiện được tối đa" } else { "video chỉ dài" };
+            self.wrong(at, format!("end là {} giây nhưng {what} {} giây", number(c.end), number(info.duration)));
         } else if c.transition.is_some_and(|t| t.duration > 10.0) {
             self.wrong(at, "chuyển cảnh dài tối đa 10 giây");
         } else if check_clip(&c, info.duration).is_err() {
@@ -344,7 +345,10 @@ pub fn read(text: &str, name: &str, open: Open) -> Result<Project> {
         let id = p.take_id();
         if let Some((c, info)) = r.clip(&format!("clip {}", i + 1), v, id) {
             p.clips.push(c);
-            first.get_or_insert(info);
+            // A photo sets the frame only when there is no video.
+            if first.as_ref().is_none_or(|f| f.still && !info.still) {
+                first = Some(info);
+            }
         }
     }
     if items("clips").is_empty() {
@@ -494,15 +498,18 @@ fn nothing(p: &Project) -> Plan {
 /// The videos a plan uses, whole and as the camera made them.
 fn original(p: &mut Project, plan: &Plan) -> Plan {
     let mut out = Plan { size: plan.size, fps: plan.fps, target_lufs: plan.target_lufs, ..nothing(p) };
+    let photo = |c: &Clip| has_ext(&c.file, IMAGE_EXT);
+    let only_photos = plan.clips.iter().all(photo);
     for c in &plan.clips {
-        if out.clips.iter().any(|x| x.file == c.file) {
+        // Photos were added by the edit; the original is the footage.
+        if out.clips.iter().any(|x| x.file == c.file) || (photo(c) && !only_photos) {
             continue;
         }
         if let Ok(info) = media::probe(&c.file) {
             if out.clips.is_empty() && info.width >= 2 && info.height >= 2 {
                 out.size = [info.width & !1, info.height & !1];
             }
-            out.clips.push(Clip::new(p.take_id(), c.file.clone(), info.duration));
+            out.clips.push(Clip::new(p.take_id(), c.file.clone(), info.clip_end()));
         }
     }
     out
@@ -616,4 +623,179 @@ fn unmark(clips: &mut [Clip], overlays: &mut [Overlay], titles: &mut [Title], mu
     titles.iter_mut().for_each(|t| t.plan = None);
     music.iter_mut().for_each(|m| m.plan = None);
     subtitles.iter_mut().for_each(|c| c.plan = None);
+}
+
+/// The edit as a plan has it, whether it is on the timeline or waiting.
+pub fn version(p: &Project, id: u32) -> Option<Project> {
+    let x = p.plans.iter().find(|x| x.id == id)?;
+    let mut out = Project { plans: vec![], base: None, ..p.clone() };
+    if !x.used {
+        ([out.width, out.height], [out.fps_num, out.fps_den], out.target_lufs) = (x.size, x.fps, x.target_lufs);
+        (out.clips, out.overlays, out.titles) = (x.clips.clone(), x.overlays.clone(), x.titles.clone());
+        (out.music, out.subtitles) = (x.music.clone(), x.subtitles.clone());
+    }
+    Some(out)
+}
+
+fn clock(t: f64) -> String {
+    let tenths = (t * 10.0).round() as i64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
+fn signed(v: f64) -> String {
+    let v = (v * 100.0).round() / 100.0;
+    if v > 0.0 { format!("+{v}") } else { format!("{v}") }
+}
+
+/// Which parts of a source file are left out of the edit.
+fn left_out(clips: &[&Clip], length: f64) -> Vec<(f64, f64)> {
+    const SMALL: f64 = 0.15;
+    let mut kept: Vec<(f64, f64)> = clips.iter().map(|c| (c.start, c.end)).collect();
+    kept.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut at, mut out) = (0.0, Vec::new());
+    for (start, end) in kept {
+        if start - at > SMALL {
+            out.push((at, start));
+        }
+        at = end.max(at);
+    }
+    if length - at > SMALL {
+        out.push((at, length));
+    }
+    out
+}
+
+/// What an edit does to the source videos, line by line, for a person to read and compare.
+/// `length` gives a file's duration when it is known.
+pub fn summary(p: &Project, length: impl Fn(&Path) -> Option<f64>) -> Vec<String> {
+    let mut out = Vec::new();
+    let all = p.clips.len();
+    let name = |f: &Path| f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut files: Vec<&PathBuf> = Vec::new();
+    let photo = |c: &Clip| has_ext(&c.file, IMAGE_EXT);
+    for c in p.clips.iter().filter(|c| !photo(c)) {
+        if !files.contains(&&c.file) {
+            files.push(&c.file);
+        }
+    }
+    for f in &files {
+        let clips: Vec<&Clip> = p.clips.iter().filter(|c| c.file == **f).collect();
+        let whose = if files.len() > 1 { format!("{}: ", name(f)) } else { String::new() };
+        let Some(total) = length(f) else {
+            out.push(format!("{whose}dùng {} đoạn, chưa biết độ dài video gốc", clips.len()));
+            continue;
+        };
+        let gone = left_out(&clips, total);
+        if gone.is_empty() {
+            out.push(format!("{whose}{}", if clips.len() == 1 { "Giữ nguyên video, không cắt".into() } else { format!("Giữ đủ video, chia thành {} đoạn", clips.len()) }));
+        } else {
+            let parts: Vec<String> = gone
+                .iter()
+                .map(|(a, b)| {
+                    let place = if *a <= 0.0 { "đầu" } else if *b >= total { "cuối" } else { "giữa" };
+                    format!("{place} {}–{}", clock(*a), clock(*b))
+                })
+                .collect();
+            out.push(format!("{whose}Cắt bỏ đoạn {}", parts.join(", ")));
+        }
+    }
+    for c in p.clips.iter().filter(|c| photo(c)) {
+        out.push(format!("Thêm ảnh {}, hiện {} giây", name(&c.file), number((c.end - c.start) / c.speed)));
+    }
+    out.push(format!("Video dài {}, gồm {all} clip", clock(p.seconds(p.total_frames()))));
+
+    // One line for each setting: its value, or its range when clips differ.
+    let mut setting = |up: &str, down: &str, plain: f64, scale: bool, get: &dyn Fn(&Clip) -> f64| {
+        let values: Vec<f64> = p.clips.iter().map(|c| get(c) - plain).collect();
+        let (low, high) = values.iter().fold((f64::MAX, f64::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+        if values.iter().all(|v| v.abs() < 0.005) {
+            return;
+        }
+        let word = if high.abs() >= low.abs() { up } else { down };
+        let becomes = |v: f64| if scale { format!(" (thành {})", number(v + plain)) } else { String::new() };
+        if high - low < 0.005 {
+            out.push(format!("{word} {}{}", signed(high), becomes(high)));
+        } else {
+            out.push(format!("{word}, tuỳ clip từ {} đến {}", signed(low), signed(high)));
+        }
+    };
+    setting("Tăng độ sáng", "Giảm độ sáng", 0.0, false, &|c| c.color.exposure as f64);
+    setting("Tăng tương phản", "Giảm tương phản", 1.0, true, &|c| c.color.contrast as f64);
+    setting("Tăng đậm màu", "Giảm đậm màu", 1.0, true, &|c| c.color.saturation as f64);
+    setting("Tăng vùng sáng", "Giảm vùng sáng", 0.0, false, &|c| c.color.highlights as f64);
+    setting("Tăng vùng tối", "Giảm vùng tối", 0.0, false, &|c| c.color.shadows as f64);
+    setting("Màu ấm hơn", "Màu lạnh hơn", 0.0, false, &|c| c.color.temperature as f64);
+    setting("Ngả hồng", "Ngả lục", 0.0, false, &|c| c.color.tint as f64);
+    setting("Giảm nhiễu", "Giảm nhiễu", 0.0, false, &|c| c.denoise);
+    setting("Làm nét", "Làm nét", 0.0, false, &|c| c.sharpen);
+    setting("Tăng âm lượng (dB)", "Giảm âm lượng (dB)", 0.0, false, &|c| if c.mute { 0.0 } else { c.volume_db });
+
+    // Things clips have or do not have, with how many have each.
+    let mut count = |title: &str, get: &dyn Fn(&Clip) -> Option<String>| {
+        let mut found: Vec<(String, usize)> = Vec::new();
+        for v in p.clips.iter().filter_map(get) {
+            match found.iter_mut().find(|f| f.0 == v) {
+                Some(f) => f.1 += 1,
+                None => found.push((v, 1)),
+            }
+        }
+        if !found.is_empty() {
+            let parts: Vec<String> = found.iter().map(|(v, n)| if *n == all { v.clone() } else { format!("{v} ở {n} clip") }).collect();
+            out.push(format!("{title}{}", parts.join(", ")));
+        }
+    };
+    count("Bộ lọc ", &|c| {
+        let look = match c.look {
+            ColorLook::None => return None,
+            ColorLook::Cinematic => "Điện ảnh",
+            ColorLook::Warm => "Nắng ấm",
+            ColorLook::Cool => "Tông lạnh",
+            ColorLook::Vintage => "Hoài cổ",
+            ColorLook::Vibrant => "Rực rỡ",
+            ColorLook::BlackWhite => "Đen trắng",
+        };
+        Some(format!("{look} {:.0}%", c.look_strength * 100.0))
+    });
+    count("LUT ", &|c| c.lut.as_deref().map(name));
+    count("Đường cong màu ", &|c| {
+        let v = &c.curves;
+        let lines = [("Chung", &v.all), ("Đỏ", &v.red), ("Lục", &v.green), ("Lam", &v.blue)];
+        let used: Vec<&str> = lines.iter().filter(|l| !l.1.is_empty()).map(|l| l.0).collect();
+        (!used.is_empty()).then(|| used.join(" + "))
+    });
+    count("Tốc độ ", &|c| ((c.speed - 1.0).abs() > 0.001).then(|| format!("{}x", number(c.speed))));
+    count("", &|c| c.mute.then(|| "Tắt tiếng gốc".into()));
+    count("", &|c| (c.zoom != 1.0 || c.zoom_end != 1.0).then(|| "Zoom hình".into()));
+    count("", &|c| match c.fit {
+        Fit::Fill => None,
+        Fit::Fit => Some("Viền đen".into()),
+        Fit::Blur => Some("Nền mờ".into()),
+    });
+    let first = p.clips.first().map(|c| c.id);
+    count("Chuyển cảnh ", &|c| {
+        let t = c.transition.filter(|t| t.duration > 0.0 && Some(c.id) != first)?;
+        Some(match t.kind {
+            TransitionKind::Dissolve => "Hoà tan",
+            TransitionKind::DipBlack => "Qua màu đen",
+            TransitionKind::Wipe => "Quét ngang",
+            TransitionKind::Slide => "Trượt",
+        }.into())
+    });
+    count("", &|c| (c.fade_in > 0.0).then(|| "Sáng dần".into()));
+    count("", &|c| (c.fade_out > 0.0).then(|| "Tối dần".into()));
+
+    for t in &p.titles {
+        out.push(format!("Chữ “{}” lúc {}", t.text.replace('\n', " "), clock(t.at)));
+    }
+    for m in &p.music {
+        out.push(format!("Nhạc {}", name(&m.file)));
+    }
+    if !p.overlays.is_empty() {
+        out.push(format!("{} lớp hình phía trên", p.overlays.len()));
+    }
+    if !p.subtitles.is_empty() {
+        out.push(format!("{} câu phụ đề", p.subtitles.len()));
+    }
+    out.push(format!("Khung hình {}x{}, {} hình/giây", p.width, p.height, number(p.fps())));
+    out
 }
