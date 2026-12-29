@@ -140,7 +140,7 @@ pub struct Clip {
     pub fade_in: f64,
     #[serde(default)]
     pub fade_out: f64,
-    /// The imported JSON plan it came from.
+    /// Only read from 0.3.4 projects: the plan it came from. See `plan::upgrade`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<u32>,
 }
@@ -223,7 +223,7 @@ pub struct Title {
     pub fade: f64,
     #[serde(default)]
     pub font: Option<String>,
-    /// The imported JSON plan it came from.
+    /// Only read from 0.3.4 projects: the plan it came from. See `plan::upgrade`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<u32>,
 }
@@ -243,7 +243,7 @@ pub struct Music {
     pub repeat: bool,
     /// How far to turn the music down while the clips' own sound is loud, dB. 0 is off.
     pub duck_db: f64,
-    /// The imported JSON plan it came from.
+    /// Only read from 0.3.4 projects: the plan it came from. See `plan::upgrade`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<u32>,
 }
@@ -253,21 +253,18 @@ pub struct Cue {
     pub start: f64,
     pub end: f64,
     pub text: String,
-    /// The imported JSON plan it came from.
+    /// Only read from 0.3.4 projects: the plan it came from. See `plan::upgrade`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<u32>,
 }
 
-/// An imported JSON plan: one of several ways to cut the video, of which at most one is used at a time.
-/// While it is not used, its items wait here with the changes made to them;
-/// their times then count from the start of its first clip.
+/// An imported JSON plan: one of several ways to cut the video. The one in use is on the timeline and
+/// its lists here are empty; the others wait here with the changes made to them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
     pub id: u32,
     pub name: String,
     pub used: bool,
-    /// Where its clips were on the main track.
-    pub index: usize,
     /// The frame and sound level it was made for.
     pub size: [u32; 2],
     pub fps: [u32; 2],
@@ -302,6 +299,9 @@ pub struct Project {
     /// Imported JSON plans to choose from.
     #[serde(default)]
     pub plans: Vec<Plan>,
+    /// The edit without any plan, kept while a plan is in use. There whenever there are plans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<Box<Plan>>,
 }
 
 /// The exact rate for a usual number of frames per second.
@@ -344,6 +344,7 @@ impl Project {
             subtitles: vec![],
             target_lufs: Some(-14.0),
             plans: vec![],
+            base: None,
         }
     }
 

@@ -912,7 +912,7 @@ impl Server {
         )
     }
 
-    #[tool(description = "Choose which imported plan the edit shows. Plans are alternative versions of the video: using one takes the other out. Changes made to each are kept.")]
+    #[tool(description = "Choose which imported plan the edit shows. Plans are alternative versions of the video: using one replaces the whole timeline, and with none used the edit is what it was before any plan, or the plain source videos. Changes made to each are kept.")]
     async fn use_plan(&self, Parameters(a): Parameters<UsePlanArgs>) -> Reply {
         reply(self.shared.change(&a.project, |p| plan::set_used(p, a.plan, a.used).map(|()| Value::Null)))
     }

@@ -297,6 +297,9 @@ pub fn read(text: &str, name: &str, open: Open) -> Result<Project> {
         anyhow!("File không phải JSON đúng, lỗi ở dòng {}, cột {}. Thường là thiếu hoặc thừa dấu phẩy, ngoặc hay dấu ngoặc kép.", e.line(), e.column())
     })?;
     let Value::Object(mut top) = v else { bail!("File JSON phải bắt đầu bằng dấu {{ và có mục clips.") };
+    // A saved project is a plan too: the version it shows.
+    top.remove("plans");
+    top.remove("base");
     let mut r = Reader { open, errors: vec![] };
     let mut lists: Map<String, Value> = Map::new();
     for key in LISTS {
@@ -438,13 +441,11 @@ pub fn create_from(store: &Store, plans: Vec<(String, Project)>) -> Result<Proje
 
 /// Adds a plan to the choices of a project. It is used at once only if no other is.
 pub fn add(p: &mut Project, name: &str, from: Project) -> u32 {
-    let id = p.take_id();
-    let own = Some(id);
+    upgrade(p);
     let mut new = Plan {
-        id,
+        id: p.take_id(),
         name: name.into(),
         used: false,
-        index: p.clips.len(),
         size: [from.width, from.height],
         fps: [from.fps_num, from.fps_den],
         target_lufs: from.target_lufs,
@@ -454,18 +455,18 @@ pub fn add(p: &mut Project, name: &str, from: Project) -> u32 {
         music: from.music,
         subtitles: from.subtitles,
     };
-    for c in new.clips.iter_mut().chain(new.overlays.iter_mut().map(|o| &mut o.clip)) {
-        (c.id, c.plan) = (p.take_id(), own);
+    new.clips.iter_mut().chain(new.overlays.iter_mut().map(|o| &mut o.clip)).for_each(|c| c.id = p.take_id());
+    new.titles.iter_mut().for_each(|t| t.id = p.take_id());
+    new.music.iter_mut().for_each(|m| m.id = p.take_id());
+    if p.base.is_none() {
+        let empty = p.clips.is_empty() && p.overlays.is_empty() && p.titles.is_empty() && p.music.is_empty();
+        if empty || same_cut(&p.clips, &new.clips) {
+            let mut plain = original(p, &new);
+            bring(p, &mut plain);
+        }
+        p.base = Some(Box::new(nothing(p)));
     }
-    for t in &mut new.titles {
-        (t.id, t.plan) = (p.take_id(), own);
-    }
-    for m in &mut new.music {
-        (m.id, m.plan) = (p.take_id(), own);
-    }
-    for c in &mut new.subtitles {
-        c.plan = own;
-    }
+    let id = new.id;
     p.plans.push(new);
     if !p.plans.iter().any(|x| x.used) {
         let _ = set_used(p, id, true);
@@ -473,90 +474,146 @@ pub fn add(p: &mut Project, name: &str, from: Project) -> u32 {
     id
 }
 
-/// Changes only the main track. What lies over a clip moves along with it, except music added by hand.
-fn with_clips(p: &mut Project, change: impl FnOnce(&mut Vec<Clip>)) {
-    let places = |p: &Project| -> Vec<(u32, i64, i64)> { p.layout().iter().map(|l| (p.clips[l.index].id, l.start, l.start + l.len)).collect() };
-    let old = places(p);
-    change(&mut p.clips);
-    let new = places(p);
-    let fps = p.fps();
-    let moved = |at: f64| {
-        let frame = (at * fps).round() as i64;
-        let under = old.iter().rev().find(|o| frame >= o.1 && frame < o.2);
-        under.and_then(|o| new.iter().find(|n| n.0 == o.0).map(|n| (n.1 - o.1) as f64 / fps)).unwrap_or(0.0)
-    };
-    for at in p.overlays.iter_mut().map(|o| &mut o.at).chain(p.titles.iter_mut().map(|t| &mut t.at)) {
-        *at = (*at + moved(*at)).max(0.0);
-    }
-    for m in p.music.iter_mut().filter(|m| m.plan.is_some()) {
-        m.at = (m.at + moved(m.at)).max(0.0);
-    }
-    for c in &mut p.subtitles {
-        let by = moved(c.start).max(-c.start);
-        (c.start, c.end) = (c.start + by, c.end + by);
+/// An empty place to keep a version of the edit in.
+fn nothing(p: &Project) -> Plan {
+    Plan {
+        id: 0,
+        name: String::new(),
+        used: false,
+        size: [p.width, p.height],
+        fps: [p.fps_num, p.fps_den],
+        target_lufs: p.target_lufs,
+        clips: vec![],
+        overlays: vec![],
+        titles: vec![],
+        music: vec![],
+        subtitles: vec![],
     }
 }
 
-fn take<T>(list: &mut Vec<T>, own: impl Fn(&T) -> bool) -> Vec<T> {
+/// The videos a plan uses, whole and as the camera made them.
+fn original(p: &mut Project, plan: &Plan) -> Plan {
+    let mut out = Plan { size: plan.size, fps: plan.fps, target_lufs: plan.target_lufs, ..nothing(p) };
+    for c in &plan.clips {
+        if out.clips.iter().any(|x| x.file == c.file) {
+            continue;
+        }
+        if let Ok(info) = media::probe(&c.file) {
+            if out.clips.is_empty() && info.width >= 2 && info.height >= 2 {
+                out.size = [info.width & !1, info.height & !1];
+            }
+            out.clips.push(Clip::new(p.take_id(), c.file.clone(), info.duration));
+        }
+    }
+    out
+}
+
+/// Whether two main tracks are cut alike: one is then an earlier import of the other's file.
+fn same_cut(a: &[Clip], b: &[Clip]) -> bool {
+    let near = |x: f64, y: f64| (x - y).abs() < 0.01;
+    !a.is_empty() && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.file.file_name() == b.file.file_name() && near(a.start, b.start) && near(a.end, b.end))
+}
+
+/// Moves the whole edit out of the project.
+fn put_away(p: &mut Project, to: &mut Plan) {
+    use std::mem::take;
+    *to = Plan {
+        id: to.id,
+        name: take(&mut to.name),
+        used: false,
+        clips: take(&mut p.clips),
+        overlays: take(&mut p.overlays),
+        titles: take(&mut p.titles),
+        music: take(&mut p.music),
+        subtitles: take(&mut p.subtitles),
+        ..nothing(p)
+    };
+}
+
+/// Makes a kept version the edit. What was there must have been put away.
+fn bring(p: &mut Project, from: &mut Plan) {
+    use std::mem::take;
+    from.used = true;
+    (p.clips, p.overlays, p.titles) = (take(&mut from.clips), take(&mut from.overlays), take(&mut from.titles));
+    (p.music, p.subtitles) = (take(&mut from.music), take(&mut from.subtitles));
+    ([p.width, p.height], [p.fps_num, p.fps_den], p.target_lufs, p.auto_size) = (from.size, from.fps, from.target_lufs, false);
+}
+
+/// Shows a plan instead of what is shown now, or goes back to the original. Each version keeps its own changes.
+pub fn set_used(p: &mut Project, id: u32, used: bool) -> Result<()> {
+    upgrade(p);
+    let n = p.plans.iter().position(|x| x.id == id).ok_or_else(|| anyhow!("không có file JSON {id} trong dự án"))?;
+    if p.plans[n].used == used {
+        return Ok(());
+    }
+    let mut plans = std::mem::take(&mut p.plans);
+    let mut base = p.base.take().unwrap_or_else(|| Box::new(nothing(p)));
+    let now = plans.iter_mut().find(|x| x.used).unwrap_or(&mut *base);
+    put_away(p, now);
+    bring(p, if used { &mut plans[n] } else { &mut *base });
+    (p.plans, p.base) = (plans, Some(base));
+    Ok(())
+}
+
+/// Takes a plan out of the project. The JSON file itself stays.
+pub fn forget(p: &mut Project, id: u32) -> Result<()> {
+    set_used(p, id, false)?;
+    p.plans.retain(|x| x.id != id);
+    if p.plans.is_empty() {
+        p.base = None;
+    }
+    Ok(())
+}
+
+/// Version 0.3.4 put a plan behind what was already on the timeline and marked its items.
+pub fn is_old(p: &Project) -> bool {
+    p.base.is_none() && !p.plans.is_empty()
+}
+
+fn take_own<T>(list: &mut Vec<T>, own: impl Fn(&T) -> bool) -> Vec<T> {
     let (taken, left) = std::mem::take(list).into_iter().partition(|x| own(x));
     *list = left;
     taken
 }
 
-/// Where a plan begins in the edit: the number of its first clip, and its time.
-fn beginning(p: &Project, id: u32) -> Option<(usize, f64)> {
-    p.layout().iter().find(|l| p.clips[l.index].plan == Some(id)).map(|l| (l.index, p.seconds(l.start)))
+/// Gives a project from 0.3.4 a version of its own for what was not in the plan.
+pub fn upgrade(p: &mut Project) {
+    if !is_old(p) {
+        return;
+    }
+    let mut base = nothing(p);
+    let mut plans = std::mem::take(&mut p.plans);
+    let shown = plans.iter().position(|x| x.used);
+    if let Some(n) = shown {
+        let own = Some(plans[n].id);
+        let start = p.layout().iter().find(|l| p.clips[l.index].plan == own).map_or(0.0, |l| p.seconds(l.start));
+        base.clips = take_own(&mut p.clips, |c| c.plan != own);
+        base.overlays = take_own(&mut p.overlays, |o| o.clip.plan != own);
+        base.titles = take_own(&mut p.titles, |t| t.plan != own);
+        base.music = take_own(&mut p.music, |m| m.plan != own);
+        base.subtitles = take_own(&mut p.subtitles, |c| c.plan != own);
+        p.overlays.iter_mut().for_each(|o| o.at = (o.at - start).max(0.0));
+        p.titles.iter_mut().for_each(|t| t.at = (t.at - start).max(0.0));
+        p.music.iter_mut().for_each(|m| m.at = (m.at - start).max(0.0));
+        p.subtitles.iter_mut().for_each(|c| (c.start, c.end) = (c.start - start, c.end - start));
+        if base.clips.is_empty() || same_cut(&base.clips, &p.clips) {
+            let made = Plan { clips: p.clips.clone(), ..nothing(p) };
+            base = original(p, &made);
+        }
+    } else if p.clips.is_empty() || same_cut(&p.clips, &plans[0].clips) {
+        let mut plain = original(p, &plans[0]);
+        bring(p, &mut plain);
+    }
+    for x in &mut plans {
+        unmark(&mut x.clips, &mut x.overlays, &mut x.titles, &mut x.music, &mut x.subtitles);
+    }
+    unmark(&mut p.clips, &mut p.overlays, &mut p.titles, &mut p.music, &mut p.subtitles);
+    (p.plans, p.base) = (plans, Some(Box::new(base)));
 }
 
-/// Puts a plan's items into the edit in place of the plan used before, or takes them out and keeps them for later.
-pub fn set_used(p: &mut Project, id: u32, used: bool) -> Result<()> {
-    let n = p.plans.iter().position(|x| x.id == id).ok_or_else(|| anyhow!("không có file JSON {id} trong dự án"))?;
-    if p.plans[n].used == used {
-        return Ok(());
-    }
-    let own = Some(id);
-    let mut plan = p.plans[n].clone();
-    plan.used = used;
-    if used {
-        let mut at = plan.index;
-        if let Some(other) = p.plans.iter().position(|x| x.used) {
-            set_used(p, p.plans[other].id, false)?;
-            at = p.plans[other].index;
-        }
-        let at = at.min(p.clips.len());
-        ([p.width, p.height], [p.fps_num, p.fps_den], p.target_lufs, p.auto_size) = (plan.size, plan.fps, plan.target_lufs, false);
-        let clips = std::mem::take(&mut plan.clips);
-        with_clips(p, |list| drop(list.splice(at..at, clips)));
-        let start = beginning(p, id).map_or(0.0, |b| b.1);
-        let on = |at: f64| (at + start).max(0.0);
-        p.overlays.extend(plan.overlays.drain(..).map(|o| Overlay { at: on(o.at), ..o }));
-        p.titles.extend(plan.titles.drain(..).map(|t| Title { at: on(t.at), ..t }));
-        p.music.extend(plan.music.drain(..).map(|m| Music { at: on(m.at), ..m }));
-        p.subtitles.extend(plan.subtitles.drain(..).map(|c| Cue { start: on(c.start), end: on(c.end), ..c }));
-        p.subtitles.sort_by(|a, b| a.start.total_cmp(&b.start));
-    } else {
-        let (index, start) = beginning(p, id).unwrap_or((p.clips.len(), 0.0));
-        plan.index = index;
-        (plan.size, plan.fps, plan.target_lufs) = ([p.width, p.height], [p.fps_num, p.fps_den], p.target_lufs);
-        plan.overlays = take(&mut p.overlays, |o| o.clip.plan == own);
-        plan.titles = take(&mut p.titles, |t| t.plan == own);
-        plan.music = take(&mut p.music, |m| m.plan == own);
-        plan.subtitles = take(&mut p.subtitles, |c| c.plan == own);
-        plan.overlays.iter_mut().for_each(|o| o.at -= start);
-        plan.titles.iter_mut().for_each(|t| t.at -= start);
-        plan.music.iter_mut().for_each(|m| m.at -= start);
-        for c in &mut plan.subtitles {
-            (c.start, c.end) = (c.start - start, c.end - start);
-        }
-        with_clips(p, |list| plan.clips = take(list, |c| c.plan == own));
-    }
-    p.plans[n] = plan;
-    Ok(())
-}
-
-/// Takes a plan and everything it brought out of the project. The JSON file itself stays.
-pub fn forget(p: &mut Project, id: u32) -> Result<()> {
-    set_used(p, id, false)?;
-    p.plans.retain(|x| x.id != id);
-    Ok(())
+fn unmark(clips: &mut [Clip], overlays: &mut [Overlay], titles: &mut [Title], music: &mut [Music], subtitles: &mut [Cue]) {
+    clips.iter_mut().chain(overlays.iter_mut().map(|o| &mut o.clip)).for_each(|c| c.plan = None);
+    titles.iter_mut().for_each(|t| t.plan = None);
+    music.iter_mut().for_each(|m| m.plan = None);
+    subtitles.iter_mut().for_each(|c| c.plan = None);
 }

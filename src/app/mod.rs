@@ -221,7 +221,11 @@ impl App {
 
     fn open_project(&mut self, name: &str) {
         self.save_now();
-        match self.store.load(name) {
+        let loaded = self.store.load(name).and_then(|p| match crate::plan::is_old(&p) {
+            true => self.store.change(name, |p| Ok(crate::plan::upgrade(p))).map(|r| r.0),
+            false => Ok(p),
+        });
+        match loaded {
             Ok(p) => {
                 self.player.stop();
                 self.show_beside(None);
@@ -512,7 +516,7 @@ impl App {
             return;
         }
         ui.separator();
-        ui.strong("File JSON").on_hover_text("Mỗi file là một phương án. Tích một file để xem và dùng nó; file đang dùng sẽ tự bỏ tích.");
+        ui.strong("File JSON").on_hover_text("Mỗi file là một phương án. Tích một file để xem và dùng nó; bỏ tích để về video gốc chưa chỉnh.");
         let (mut tick, mut drop) = (None, None);
         egui::ScrollArea::vertical().id_salt("plans").max_height(120.0).show(ui, |ui| {
             for (id, name, used) in &plans {
@@ -831,7 +835,7 @@ impl App {
                 };
                 paint.text(egui::pos2(left, rect.top() + 38.0), egui::Align2::LEFT_CENTER, note, egui::FontId::proportional(12.0), Color32::from_gray(150));
                 let cross = egui::Rect::from_center_size(egui::pos2(rect.right() - 14.0, rect.top() + 18.0), vec2(22.0, 22.0));
-                let x = ui.interact(cross, ui.id().with(("hide", &file)), egui::Sense::click());
+                let x = ui.interact(cross, ui.unique_id().with(("hide", &file)), egui::Sense::click());
                 let shade = if x.hovered() { Color32::from_rgb(255, 130, 110) } else { Color32::from_gray(150) };
                 ui.painter().text(cross.center(), egui::Align2::CENTER_CENTER, "×", egui::FontId::proportional(18.0), shade);
                 if x.on_hover_text("Bỏ khỏi thư viện. File trên máy vẫn còn; bấm Thêm video để đưa lại.").clicked() {

@@ -43,7 +43,7 @@ Tự build (cần [Rust](https://rustup.rs)): `cargo install --path . --locked`.
 
 File được kiểm tra trước khi nạp. Có lỗi thì không nạp phần nào và ActionCut liệt kê mọi lỗi, bấm **Chép lỗi để gửi cho AI** để nhờ sửa. Nhập từ Trang chủ tạo một project mới, không đè project cũ; nhập trong một project đang mở thì thêm vào danh sách File JSON của project đó. Nếu AI chỉ ghi tên file, ActionCut tìm trong thư viện, nên hãy thêm thư mục chứa video trước. Mẫu đầy đủ: [src/plan.md](src/plan.md).
 
-**Có nhiều phương án:** chọn nhiều file JSON cùng lúc, hoặc nhập thêm trong Thư viện của dự án. Mỗi file là một phương án dựng. Tích một file để xem và dùng nó, file kia tự bỏ tích; bỏ tích hết thì chỉ còn phần bạn tự thêm. Chỉnh sửa trong từng phương án được giữ lại khi đổi qua đổi lại. Nút **Xoá** bỏ file khỏi dự án, file trên máy vẫn còn.
+**Có nhiều phương án:** chọn nhiều file JSON cùng lúc, hoặc nhập thêm trong Thư viện của dự án. Mỗi file là một phương án dựng. Tích một file để xem và dùng nó, file kia tự bỏ tích; cả timeline lẫn các thông số bên phải đổi theo. Bỏ tích thì về phần dựng trước khi nhập JSON, hoặc video gốc với thông số mặc định nếu dự án bắt đầu từ JSON. Chỉnh sửa trong từng phương án được giữ lại khi đổi qua đổi lại. Nút **Xoá** bỏ file khỏi dự án, file trên máy vẫn còn.
 
 Dấu × ở mỗi video bỏ video khỏi thư viện, không xoá file gốc; bấm **Thêm video** để đưa lại. Nếu không chép được mẫu, bấm **Lưu mẫu** để lưu thành file.
 
