@@ -162,6 +162,24 @@ fn srt_is_read_with_windows_line_ends() {
 }
 
 #[test]
+fn preloaded_cut_matches_sequential_frames_even_after_a_skipped_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = counter(dir.path(), "cut.mp4", 50, 3);
+    let mut p = project(vec![clip(1, &a, 0.0, 1.0, 1.0), clip(2, &a, 1.0, 2.0, 1.0)], 50);
+    p.clips[1].color.exposure = 0.4;
+    p.clips[1].zoom_end = 1.2;
+    let mut preview = Renderer::new(&p, Some(540), true).unwrap();
+    let mut sequential = Renderer::new(&p, Some(540), false).unwrap();
+    preview.look_ahead(45, 150);
+    for n in 49..56 {
+        let expected = sequential.frame(n).unwrap();
+        if n != 50 {
+            assert!(preview.frame(n).unwrap() == expected, "frame {n}");
+        }
+    }
+}
+
+#[test]
 fn an_updated_renderer_shows_what_a_new_one_would() {
     let dir = tempfile::tempdir().unwrap();
     let a = counter(dir.path(), "a.mp4", 30, 3);
@@ -204,7 +222,11 @@ fn a_plan_becomes_a_project_that_exports_or_nothing_at_all() {
         "subtitles": [{"start": 0, "end": 1, "text": "phụ đề"}]
     });
     let p = plan::create(&store, read(good.clone()).unwrap()).unwrap();
-    assert_eq!((p.name.as_str(), p.width, p.height, p.fps_num, p.total_frames()), ("từ file", 320, 180, 30, 54));
+    assert_eq!((p.name.as_str(), p.width, p.height, p.fps_num, p.total_frames()), ("từ file", 320, 180, 50, 90));
+    let mut explicit = good.clone();
+    explicit["fps"] = 30.into();
+    let original = read(explicit).unwrap();
+    assert_eq!((original.fps_num, original.total_frames()), (30, 54));
     assert_eq!((p.clips[0].zoom_end, p.clips[1].color.exposure, p.clips[1].color.contrast), (1.2, 0.3, 1.0));
     let mut ids: Vec<u32> = p.clips.iter().map(|c| c.id).chain([p.overlays[0].clip.id, p.titles[0].id, p.music[0].id]).collect();
     ids.dedup();

@@ -101,7 +101,13 @@ người --> app/, edit.rs -------------------------------------+
 - Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
 
-## Trạng thái (29/12/2026, bản 0.3.9)
+## Trạng thái (29/12/2026, bản 0.3.10)
+
+Đã build release trên Windows và đóng gói lại cả ba file exe bằng NSIS. Bộ cài 0.3.10 ở D:\actioncut\ActionCut-Setup.exe, đã kiểm tra phiên bản và đối chiếu SHA-256 sau khi chép. Chưa chạy bộ cài. Chưa có thư mục kho nên không kèm nhãn dán hay nhạc.
+
+Bản 0.3.10 dùng 50 fps mặc định trong cửa sổ, MCP và bản chỉnh sửa không ghi fps. Dự án đã lưu và fps ghi rõ được giữ nguyên. Xem trước mở sẵn tối đa hai đoạn trong 3 giây tới và dựng sẵn tối đa 4 khung đầu mỗi đoạn, kể cả màu và độ nét. Mỗi dự án có thư viện và bộ đếm hoạt động chưa đọc riêng. Thanh trên dành chỗ cho Xuất video, tên dài được rút gọn, bảng phải có thêm lề và các điều khiển gọn hơn. Commit chung a119615 ghi 0.3.9 trong tiêu đề nhưng mã bên trong đã là 0.3.10.
+
+Đã đọc qua MCP 16 khung quanh 4 chỗ cắt của dự án 5 đoạn 1080p50. Đã đọc thời lượng khung ở 6 MP4 có sẵn, so hình thu nhỏ quanh 22 lượt cắt ở 3 MP4 nhiều đoạn. Ba file đủ 1923, 1923 và 1998 khung theo timeline, không thấy đứng hình ở các mẫu này. Chưa phát liên tục bản mới, chưa xuất file mới. Người dùng dừng Computer Use và yêu cầu dùng MCP nên chưa xác nhận bố cục bằng mắt. Đã bổ sung test cho khung đầu sau chỗ cắt và fps nhưng không chạy test theo yêu cầu.
 
 Bản 0.3.9: sửa hình khựng ở chỗ nối đoạn khi xem thử. Trước đây ffprobe, bảng màu và FFmpeg của đoạn kế chỉ mở khi vạch phát tới nơi; giờ `Renderer::look_ahead` mở sẵn ở luồng khác trước 3 giây, tối đa 2 đoạn. Đo bằng chương trình tạm trên máy người dùng với project 5 đoạn 1080p50: mỗi chỗ cắt trước khựng 250 đến 640 ms, sau thì không còn khung nào trên 90 ms ở chỗ cắt. Phát vẫn bỏ bớt khung (khoảng 1190/1400 khung ở 50 fps) vì máy vẽ không kịp. Bản xuất dựng từng khung theo thứ tự nên theo code không bị khựng kiểu này, chưa xem trên file xuất. Thư viện tách theo dự án (`Shelf` trong `window.json`), dự án mới thì trống, thư mục Video không còn tự hiện mà chỉ dùng để tìm file theo tên trong bản chỉnh sửa. Tab Hoạt động của agent chỉ hiện việc ghi rõ tên dự án đang mở; việc xem file không kèm tên dự án thì không hiện. Chưa chạy `cargo test`, chưa mở cửa sổ.
 
@@ -143,7 +149,7 @@ Chưa thử: tiếng phát ra loa, footage thật từ Action 5 Pro, xuất bằ
 
 0. Hoàn thiện ghép đôi DJI, kết nối Wi-Fi, duyệt và tải file về máy; thử thật với Action 4 và Action 5 Pro trên Windows/macOS. Giữ video gốc, không gửi ra ngoài máy.
 
-1. Xem và bấm thử bảng hoạt động của agent, so trước/sau, cân trắng, đường cong ở 1366x768; thử cân trắng trên footage thật.
+1. Khi người dùng muốn kiểm tra cửa sổ, xác nhận nút Xuất video và bảng phải ở 1366x768 với tên dài, xem bảng hoạt động, so trước/sau, cân trắng và đường cong. Đo lại phát liên tục qua điểm cắt ở 50 fps và so với MP4 mới xuất.
 2. Thử kéo thả, phát tiếng và xuất video trên Windows, rồi sửa lỗi gặp phải.
 3. Build và chạy cửa sổ trên MacBook, làm bộ cài `.dmg`.
 4. Tự tạo phụ đề từ giọng nói, chạy trên máy.
