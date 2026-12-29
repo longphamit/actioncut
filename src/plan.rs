@@ -13,7 +13,12 @@ use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 /// What an agent needs to know to write such a file.
-pub const GUIDE: &str = include_str!("plan.md");
+pub const GUIDE: &str = concat!(
+    include_str!("plan.md"),
+    "\n## Mẫu\n\nHãy chọn thông số theo cảnh thật. Bỏ phần hướng dẫn _agent khi gửi bản dựng.\n\n```json\n",
+    include_str!("../mau-ke-hoach.json"),
+    "\n```\n",
+);
 
 const LISTS: [&str; 5] = ["clips", "overlays", "titles", "music", "subtitles"];
 
@@ -298,6 +303,8 @@ pub fn read(text: &str, name: &str, open: Open) -> Result<Project> {
         anyhow!("Bản chỉnh sửa viết sai định dạng JSON, lỗi ở dòng {}, cột {}. Thường là thiếu hoặc thừa dấu phẩy, ngoặc hay dấu ngoặc kép.", e.line(), e.column())
     })?;
     let Value::Object(mut top) = v else { bail!("Bản chỉnh sửa phải bắt đầu bằng dấu {{ và có mục clips.") };
+    // Template notes are never part of the timeline.
+    top.remove("_agent");
     // A saved project is a plan too: the version it shows.
     top.remove("plans");
     top.remove("base");

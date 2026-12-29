@@ -32,32 +32,6 @@ Bạn là người quyết định màu. Hãy nhìn footage, chọn một phong 
 
 Khi gửi file, viết kèm trong khung chat (không ghi vào JSON) vài dòng: đã giữ và bỏ đoạn nào, phong cách bạn chọn và lý do chỉnh chính của từng cảnh.
 
-## Mẫu
-
-Mẫu chỉ để xem cách viết. Mọi con số, số clip, chữ, nhạc và hiệu ứng trong đó đều là ví dụ: đừng chép lại, hãy tự chọn theo footage.
-
-```json
-{
-  "name": "Chuyến đi Đà Lạt",
-  "clips": [
-    { "file": "D:/video/DJI_0001.MP4", "start": 12.0, "end": 18.5, "fade_in": 0.5,
-      "color": { "exposure": 0.15, "contrast": 1.12, "saturation": 1.15, "temperature": 0.15, "tint": 0.03, "highlights": -0.4, "shadows": 0.25 },
-      "curves": { "all": [[0, 0], [0.25, 0.22], [0.75, 0.79], [1, 1]] },
-      "sharpen": 0.4, "look": "warm", "look_strength": 0.4 },
-    { "file": "D:/video/DJI_0002.MP4", "start": 3.0, "end": 9.0, "speed": 0.5, "mute": true,
-      "color": { "exposure": 0.45, "contrast": 1.08, "saturation": 1.1, "temperature": 0.25, "highlights": -0.2, "shadows": 0.4 },
-      "denoise": 0.25, "sharpen": 0.3, "look": "warm", "look_strength": 0.4,
-      "transition": { "kind": "dissolve", "duration": 0.5 } }
-  ],
-  "titles": [
-    { "text": "Đà Lạt 2026", "at": 0.5, "duration": 3, "place": "center", "size": 9 }
-  ],
-  "music": [
-    { "file": "D:/nhac/nen.mp3", "volume_db": -12, "duck_db": 8 }
-  ]
-}
-```
-
 ## Quy tắc
 
 - Mọi thời gian tính bằng giây. `start` và `end` của clip là vị trí trong **video gốc**. `at` của chữ, nhạc, lớp trên và `start`/`end` của phụ đề là vị trí trên **video đã ghép**.
@@ -85,7 +59,7 @@ Mẫu chỉ để xem cách viết. Mọi con số, số clip, chữ, nhạc và
 | `focus_x`, `focus_y` | 0 đến 1, phần giữ lại khi cắt khung; 0.5 là giữa |
 | `zoom`, `zoom_end` | 0.1 đến 4; khác nhau thì hình phóng dần |
 | `color` | `exposure` -4 đến 4; `contrast` 0.2 đến 3 và `saturation` 0 đến 3 (1 là giữ nguyên); `temperature`, `tint`, `highlights`, `shadows` -1 đến 1 (0 là giữ nguyên) |
-| `look`, `look_strength` | `none` hoặc một mã trong bảng **Các bộ lọc** ở cuối; độ mạnh 0 đến 1 |
+| `look`, `look_strength` | `none` hoặc một mã trong bảng **Các bộ lọc** ở cuối; cường độ bộ lọc từ 0 đến 1 (0% đến 100%). Ví dụ 0.4 là 40%. Mặc định là 100%. Ở 0%, chỉnh màu thủ công, đường cong và LUT vẫn áp dụng |
 | `curves` | `all`, `red`, `green`, `blue`, mỗi mục là danh sách điểm `[vào, ra]` từ 0 đến 1, tối đa 16 điểm |
 | `lut` | đường dẫn file `.cube`; footage D-Log M xám nhạt cần LUT trước khi chỉnh màu |
 | `denoise`, `sharpen` | 0 đến 1; 0 đến 2. Nên dùng nhẹ: 0.2 đến 0.4 và 0.3 đến 0.7 |

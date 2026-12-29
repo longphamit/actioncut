@@ -1,0 +1,30 @@
+{
+  "_agent": {
+    "huong_dan": "Mẫu ActionCut 0.3.12. Thay đường dẫn và thông số theo cảnh thật. Bỏ mục _agent khi gửi bản dựng để tương thích với các bản cũ.",
+    "look": "Mã bộ lọc từng clip. cinematic2 là Điện ảnh 2 – Cam và xanh. Dùng none để tắt bộ lọc.",
+    "look_strength": "Cường độ bộ lọc của từng clip, ghi bằng số từ 0 đến 1. Mức 0 là 0%, 0.4 là 40%, 0.5 là 50%, 0.8 là 80%, 1 là 100%. Khi chọn bộ lọc mà bỏ trống cường độ, mặc định là 100%.",
+    "chinh_mau": "Ở 0%, color, curves và LUT vẫn có tác dụng. So cùng một khung ở 0% và 100% rồi chọn mức phù hợp. Với cinematic2, chú ý sắc cam và xanh ở vùng sáng và vùng tối.",
+    "fps": "Mặc định 50 khung hình/giây cho dự án mới. Giữ fps đã chọn khi sửa dự án có sẵn.",
+    "cat_dung": "Ở 50 fps, mỗi khung dài 0.02 giây. Bỏ transition để cắt thẳng. Nếu dùng chuyển cảnh, đặt ở clip sau và trừ thời gian chồng lấn khi tính tổng thời lượng.",
+    "du_an": "Thư viện và hoạt động agent riêng theo dự án. Kiểm tra đúng tên dự án và file nguồn. Dự án mới có thư viện trống.",
+    "xem_truoc": "ActionCut tự nạp trước các đoạn kế tiếp và dùng proxy nếu có. Kiểm tra cả hai phía điểm cắt. Bản xuất cuối dùng file gốc."
+  },
+  "fps": 50,
+  "name": "Chuyến đi Đà Lạt",
+  "clips": [
+    { "file": "D:/video/DJI_0001.MP4", "start": 12.0, "end": 18.5, "fade_in": 0.5,
+      "color": { "exposure": 0.15, "contrast": 1.12, "saturation": 1.15, "temperature": 0.15, "tint": 0.03, "highlights": -0.4, "shadows": 0.25 },
+      "curves": { "all": [[0, 0], [0.25, 0.22], [0.75, 0.79], [1, 1]] },
+      "sharpen": 0.4, "look": "cinematic2", "look_strength": 0.4 },
+    { "file": "D:/video/DJI_0002.MP4", "start": 3.0, "end": 9.0, "speed": 0.5, "mute": true,
+      "color": { "exposure": 0.45, "contrast": 1.08, "saturation": 1.1, "temperature": 0.25, "highlights": -0.2, "shadows": 0.4 },
+      "denoise": 0.25, "sharpen": 0.3, "look": "cinematic2", "look_strength": 0.8,
+      "transition": { "kind": "dissolve", "duration": 0.5 } }
+  ],
+  "titles": [
+    { "text": "Đà Lạt 2026", "at": 0.5, "duration": 3, "place": "center", "size": 9 }
+  ],
+  "music": [
+    { "file": "D:/nhac/nen.mp3", "volume_db": -12, "duck_db": 8 }
+  ]
+}

@@ -300,6 +300,9 @@ fn the_example_in_the_plan_guide_is_right() {
     let json = plan::GUIDE.split("```json").nth(1).unwrap().split("```").next().unwrap();
     let p = plan::read(json, "", &|f| Ok(if f.ends_with(".mp3") { song.clone() } else { video.clone() })).unwrap();
     assert_eq!((p.name.as_str(), p.clips.len(), p.titles.len(), p.music.len()), ("Chuyến đi Đà Lạt", 2, 1, 1));
+    assert_eq!(p.fps(), 50.0);
+    assert_eq!((p.clips[0].look_strength, p.clips[1].look_strength), (0.4, 0.8));
+    assert!(p.clips.iter().all(|c| c.look == actioncut::looks::ColorLook::Cinematic2));
 }
 
 /// The text a person edits in the window says all there is, and takes the place of the old plan only.

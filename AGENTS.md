@@ -102,7 +102,13 @@ người --> app/, edit.rs -------------------------------------+
 - Trên Windows, giữ thứ tự DirectX 12, OpenGL, rồi mới Vulkan. Driver Vulkan của Intel UHD 620 (bản 2021) làm cửa sổ văng khi mở. Nhật ký ở `%APPDATA%\ActionCut\window.log`.
 - Màn hình của người dùng chính là 1366x768, giao diện phải vừa cỡ đó.
 
-## Trạng thái (29/12/2026, bản 0.3.11)
+## Trạng thái (29/12/2026, bản 0.3.12)
+
+Từ 0.3.12, khi thay đổi cách dựng cho agent, cập nhật cả `mau-ke-hoach.json` và hướng dẫn `src/plan.md`. Mẫu JSON này được nhúng vào Lưu mẫu, Chép mẫu cho AI và MCP `plan_format`. Mục `_agent` ngoài cùng chỉ chứa hướng dẫn và được bỏ qua khi nhập. Nếu gửi cho bản cũ thì bỏ mục đó. Ví dụ dùng 50 fps và Điện ảnh 2 với cường độ 40% và 80%.
+
+Đã build release và đóng gói 0.3.12, xác nhận phiên bản và đối chiếu SHA-256 sau khi chép bộ cài. Đã đọc lại JSON mẫu. Chưa chạy test, cài đặt hay mở giao diện.
+
+### Bản 0.3.11
 
 Đã build release cả ba exe, đóng gói NSIS và đối chiếu phiên bản 0.3.11 cùng SHA-256 của bộ cài sau khi chép. Chưa có thư mục kho. Qua MCP trên bản sao dự án, ảnh xem trước Điện ảnh 2 ở 0%, 50%, 100% trùng từng byte với ảnh cùng mức của 0.3.10 tại khung đã chọn. Chưa chạy test, cài đặt, xem cửa sổ hay đo tốc độ phát thực tế bản này.
 
@@ -155,6 +161,8 @@ Mới thử trên Linux với video giả lập: kéo thả, cắt, tách, undo,
 Chưa thử: tiếng phát ra loa, footage thật từ Action 5 Pro, xuất bằng card đồ hoạ, mọi thứ trên Mac.
 
 ## Việc còn lại
+
+- Đối chiếu mẫu lưu từ cửa sổ với MCP sau khi cài 0.3.12 và kiểm tra hai mức cường độ khi nhập bằng nguồn thật.
 
 Ưu tiên sau rà soát 0.3.11 (đánh giá từ mã nguồn, chưa đo trên bản chạy)
 
