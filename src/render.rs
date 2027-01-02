@@ -609,7 +609,8 @@ pub fn output_size(width: u32, height: u32, short: u32) -> Result<(u32, u32)> {
 /// The first hardware H.264 encoder that really works on this computer.
 fn hardware() -> Option<&'static [&'static str]> {
     const TRY: &[&[&str]] = if cfg!(target_os = "macos") {
-        &[&["-c:v", "h264_videotoolbox", "-q:v", "70"]]
+        // Intel Macs have no constant quality mode, so they get a bitrate.
+        &[&["-c:v", "h264_videotoolbox", "-q:v", "70"], &["-c:v", "h264_videotoolbox", "-b:v", "50M"]]
     } else {
         &[
             &["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0"],

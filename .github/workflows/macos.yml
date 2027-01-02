@@ -1,0 +1,84 @@
+# Builds the Mac app (Apple Silicon and Intel in one DMG) and leaves it in a draft release,
+# which only people who can edit this repository see.
+name: macOS
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths: [".github/workflows/macos.yml", "packaging/macos/**"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: arm64, os: macos-15 }
+          - { arch: x86_64, os: macos-15-intel }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "12.0"
+    steps:
+      - uses: actions/checkout@v4
+      - id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: ffmpeg-out
+          key: ffmpeg-${{ matrix.arch }}-${{ hashFiles('packaging/macos/ffmpeg.sh', 'packaging/macos/versions.sh') }}
+      - name: FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: |
+          brew install nasm pkgconf
+          python3 -m venv "$RUNNER_TEMP/py" && "$RUNNER_TEMP/py/bin/pip" -q install cmake==3.31.6
+          PATH="$RUNNER_TEMP/py/bin:$PATH" bash packaging/macos/ffmpeg.sh ffmpeg-out
+      - name: ActionCut
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          cargo build --release --locked
+          mkdir bin && cp target/release/actioncut target/release/actioncut-mcp target/release/actioncut-app ffmpeg-out/ffmpeg ffmpeg-out/ffprobe bin/
+      - name: Only system libraries are needed
+        run: |
+          for f in bin/*; do otool -L "$f"; done
+          ! otool -L bin/* | grep -E '/(opt|usr/local)/'
+      - name: Self-test
+        run: bin/actioncut selftest
+      - name: Hardware encoder
+        continue-on-error: true
+        run: |
+          bin/ffmpeg -hide_banner -loglevel error -f lavfi -i color=s=640x360:d=0.2 -c:v h264_videotoolbox -q:v 70 -pix_fmt yuv420p -f null - && echo quality mode works
+          bin/ffmpeg -hide_banner -loglevel error -f lavfi -i color=s=640x360:d=0.2 -c:v h264_videotoolbox -b:v 50M -pix_fmt yuv420p -f null - && echo bitrate mode works
+      - uses: actions/upload-artifact@v4
+        with: { name: "bin-${{ matrix.arch }}", path: bin }
+  package:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: parts }
+      - run: bash packaging/macos/package.sh parts/bin-arm64 parts/bin-x86_64 dist
+      - name: Install from the DMG and open it
+        run: |
+          hdiutil attach dist/*.dmg -mountpoint "$RUNNER_TEMP/dmg" -nobrowse
+          ls -la "$RUNNER_TEMP/dmg"
+          cp -R "$RUNNER_TEMP/dmg/ActionCut.app" /Applications/
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          lipo -archs /Applications/ActionCut.app/Contents/MacOS/*-app
+          /Applications/ActionCut.app/Contents/MacOS/actioncut selftest
+          (echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}'
+           echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+           echo '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}'
+           sleep 15) | /Applications/ActionCut.app/Contents/MacOS/actioncut-mcp | cut -c1-400
+          open /Applications/ActionCut.app
+          sleep 25
+          pgrep -lf actioncut-app
+          screencapture -x dist/window.png || true
+      - name: Draft release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd dist && shasum -a 256 *.dmg | tee SHA256.txt
+          gh release create "macos-${{ github.run_number }}" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "ActionCut macOS (nháp ${{ github.run_number }})" --notes "Bản build thử cho macOS." *

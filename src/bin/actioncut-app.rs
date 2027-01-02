@@ -22,7 +22,10 @@ fn main() -> ExitCode {
             }
         };
     }
-    if let Err(e) = open() {
+    // A Mac always has Metal. The program that Finder started must own the window itself, or the
+    // Dock shows one icon that never finishes opening and a second one for the child.
+    let opened = if cfg!(target_os = "macos") { window("auto") } else { open() };
+    if let Err(e) = opened {
         rfd::MessageDialog::new()
             .set_level(rfd::MessageLevel::Error)
             .set_title("ActionCut")

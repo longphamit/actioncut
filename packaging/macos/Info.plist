@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>ActionCut</string>
+  <key>CFBundleDisplayName</key><string>ActionCut</string>
+  <key>CFBundleIdentifier</key><string>io.github.longphamit.actioncut</string>
+  <key>CFBundleExecutable</key><string>actioncut-app</string>
+  <key>CFBundleIconFile</key><string>icon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>@VERSION@</string>
+  <key>CFBundleVersion</key><string>@VERSION@</string>
+  <key>CFBundleDevelopmentRegion</key><string>vi</string>
+  <key>LSMinimumSystemVersion</key><string>@MACOS@</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <!-- macOS ends a program that uses Bluetooth without this text. -->
+  <key>NSBluetoothAlwaysUsageDescription</key><string>ActionCut tìm camera DJI ở gần khi bạn bấm Tìm camera.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>ActionCut đọc video bạn chọn.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>ActionCut đọc video bạn chọn.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>ActionCut đọc video bạn chọn.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>ActionCut đọc video trên thẻ nhớ và ổ cứng ngoài.</string>
+</dict>
+</plist>

@@ -1,0 +1,18 @@
+CÀI ACTIONCUT TRÊN MAC
+
+1. Kéo ActionCut vào thư mục Applications.
+
+2. ActionCut chưa đăng ký với Apple nên macOS sẽ chặn ở lần mở đầu. Mở Terminal, dán dòng này rồi nhấn Enter:
+
+   xattr -dr com.apple.quarantine /Applications/ActionCut.app
+
+   Chỉ cần làm một lần cho mỗi bản cài. Sau đó mở ActionCut như ứng dụng bình thường.
+
+3. Muốn Claude edit cùng: mở ứng dụng Claude một lần, rồi dán dòng này vào Terminal:
+
+   /Applications/ActionCut.app/Contents/MacOS/actioncut connect
+
+   Thoát hẳn Claude rồi mở lại.
+
+FFmpeg đã có sẵn bên trong. Video được đọc từ thư mục Phim (Movies), dự án lưu ở Movies/ActionCut.
+Các phím tắt ghi Ctrl trong cửa sổ thì trên Mac dùng phím Command.
