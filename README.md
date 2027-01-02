@@ -8,7 +8,9 @@ Phần mềm edit video viết bằng Rust, để agent (Claude, Codex, Gemini..
 
 **Windows:** chạy `ActionCut-Setup.exe`. Bộ cài có sẵn FFmpeg và tự kết nối với Claude. Mặc định đọc thư mục Videos. Cài bản mới từ 0.3.1 không cần thoát Claude; Claude dùng kết nối mới từ lần mở sau.
 
-**Mac, hoặc cài dạng extension:**
+**Mac (chip Apple hoặc Intel, macOS 12 trở lên):** mở file `.dmg`, kéo ActionCut vào Applications, rồi dán `xattr -dr com.apple.quarantine /Applications/ActionCut.app` vào Terminal vì ứng dụng chưa đăng ký với Apple. FFmpeg đã có sẵn. Để kết nối với Claude, chạy `/Applications/ActionCut.app/Contents/MacOS/actioncut connect` rồi mở lại Claude.
+
+**Cài dạng extension:**
 
 1. Cài FFmpeg (dùng để giải mã và nén video):
    - Windows: mở PowerShell, chạy `winget install Gyan.FFmpeg`

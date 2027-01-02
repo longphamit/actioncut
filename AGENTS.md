@@ -42,6 +42,8 @@ cargo run --bin actioncut -- selftest                     # làm và xuất mộ
 `FFMPEG.txt` ghi phiên bản, giấy phép GPL và nơi lấy mã nguồn FFmpeg; phải đi kèm khi phát hành. Khi tăng phiên bản, sửa ở `Cargo.toml`, `packaging/installer.nsi` và `packaging/manifest.json`.
 Chỉ để một bộ cài hiện hành ở `D:\actioncut\ActionCut-Setup.exe`; những lần build sau cập nhật file này, không tạo thêm bộ cài với tên khác trong thư mục project. Giữ bản cũ có thể khôi phục khi cần.
 
+**Bản macOS:** `.github/workflows/macos.yml` build trên máy Mac của GitHub, gộp chip Apple và Intel vào một `.dmg`, để trong release nháp. Chạy khi push nhánh `claude/**` có đổi file trong `packaging/macos/`, hoặc bấm tay khi file workflow đã có trên `main`. FFmpeg được build từ mã nguồn, phiên bản ghi ở `packaging/macos/versions.sh`. App chỉ ký ad hoc, chưa có tài khoản Apple Developer.
+
 ## Kiến trúc
 
 ```
@@ -108,6 +110,8 @@ Từ 0.3.12, khi thay đổi cách dựng cho agent, cập nhật cả `mau-ke-h
 
 Đã build release và đóng gói 0.3.12, xác nhận phiên bản và đối chiếu SHA-256 sau khi chép bộ cài. Đã đọc lại JSON mẫu. Chưa chạy test, cài đặt hay mở giao diện.
 
+Bản macOS 0.3.12 (02/01/2027): build được trên GitHub cho cả hai chip. `actioncut selftest` qua 3/3 trên máy Mac chip Apple và Intel, MCP trong app trả lời được, cửa sổ mở ra Trang chủ đúng chữ tiếng Việt. Trên Mac, cửa sổ chạy ngay trong tiến trình chính, không qua tiến trình con. Chưa chạy `cargo test` trên Mac, chưa thử kéo thả, phát tiếng, Bluetooth, kết nối Claude trên Mac thật. Nén bằng phần cứng chạy được trên chip Apple, không chạy trên máy ảo Intel nên chưa rõ với máy Intel thật.
+
 ### Bản 0.3.11
 
 Đã build release cả ba exe, đóng gói NSIS và đối chiếu phiên bản 0.3.11 cùng SHA-256 của bộ cài sau khi chép. Chưa có thư mục kho. Qua MCP trên bản sao dự án, ảnh xem trước Điện ảnh 2 ở 0%, 50%, 100% trùng từng byte với ảnh cùng mức của 0.3.10 tại khung đã chọn. Chưa chạy test, cài đặt, xem cửa sổ hay đo tốc độ phát thực tế bản này.
@@ -158,7 +162,7 @@ Bộ cài 0.3.0 được đóng gói theo yêu cầu chủ dự án mà không c
 
 Mới thử trên Linux với video giả lập: kéo thả, cắt, tách, undo, phát, xuất video từ cửa sổ.
 
-Chưa thử: tiếng phát ra loa, footage thật từ Action 5 Pro, xuất bằng card đồ hoạ, mọi thứ trên Mac.
+Chưa thử: tiếng phát ra loa, footage thật từ Action 5 Pro, xuất bằng card đồ hoạ.
 
 ## Việc còn lại
 
@@ -175,7 +179,7 @@ Chưa thử: tiếng phát ra loa, footage thật từ Action 5 Pro, xuất bằ
 
 1. Khi người dùng muốn kiểm tra cửa sổ, xác nhận nút Xuất video và bảng phải ở 1366x768 với tên dài, xem bảng hoạt động, so trước/sau, cân trắng và đường cong. Đo lại phát liên tục qua điểm cắt ở 50 fps và so với MP4 mới xuất.
 2. Thử kéo thả, phát tiếng và xuất video trên Windows, rồi sửa lỗi gặp phải.
-3. Build và chạy cửa sổ trên MacBook, làm bộ cài `.dmg`.
+3. Thử bản `.dmg` trên MacBook thật: kéo thả, phát tiếng, kết nối Claude.
 4. Tự tạo phụ đề từ giọng nói, chạy trên máy.
 5. Chống rung cho cảnh quay không bật RockSteady.
 6. Hiện sóng âm trên timeline.
