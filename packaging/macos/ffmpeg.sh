@@ -28,10 +28,15 @@ cp x265-10/libx265.a x265-8/libx265_main10.a
 cmake -S x265/source -B x265-8 "${common[@]}" -DEXTRA_LIB=x265_main10.a -DEXTRA_LINK_FLAGS=-L. -DLINKED_10BIT=ON
 cmake --build x265-8 -j "$jobs"
 cmake --install x265-8
-libtool -static -o "$pre/lib/libx265.a" x265-8/libx265.a x265-10/libx265.a
-# The list of extra libraries names the 10 bit part, which is now inside libx265.a.
-sed -i '' -e 's/-lx265_main10//g' -e 's/x265_main10\.a//g' "$pre/lib/pkgconfig/x265.pc"
-cat "$pre/lib/pkgconfig/x265.pc"
+libtool -static -o "$pre/lib/libx265.a" x265-8/libx265.a x265-10/libx265.a 2>/dev/null
+# x265 writes its own only when the git tag is there, and that one names the 10 bit part separately.
+cat > "$pre/lib/pkgconfig/x265.pc" <<T
+Name: x265
+Description: H.265 encoder
+Version: $X265_VERSION
+Libs: -L$pre/lib -lx265 -lc++
+Cflags: -I$pre/include
+T
 
 cd ffmpeg
 export PKG_CONFIG_LIBDIR=$pre/lib/pkgconfig
